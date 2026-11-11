@@ -86,8 +86,7 @@ ledger:
   (resolution sent to the lead). `layer-calibration` (MODEL) is the band, bracket and residual view.
 - `layer-media` is MODEL: FSD/twin/media.md (8e6c972, lines 11-12) says every result of the
   engine is MODEL output, and the page legend classes simulation output under stated inputs as
-  MODEL. The globe registered it DERIVED at da31099; the scan reports that mismatch until the
-  registration says MODEL.
+  MODEL; twin-media confirmed. The globe registered it DERIVED at da31099 and MODEL at 7b669ee.
   It was first ledgered PROJECTED; at twin/calibration c13cee5 both packages reclassed it MODEL,
   since FSD §8.2 reserves PROJECTED for extrapolation from certified lower tiers and none is
   certified. No number changed.
