@@ -7,7 +7,7 @@
 "use strict";
 const TL_TARGET = 60, TL_PPH = 2.5;           // P::TargetHouseholds, P::PersonsPerHousehold defaults
 const TL_MF = (EARTH_M * Math.PI / 180) / 111320; // layout metres (111,320 m a degree) to globe metres
-const TL_BYTE_CAP = 60e6, TL_BUDGET_CAP = 250000, TL_GEN_MS = 5;
+const TL_BYTE_CAP = 60e6, TL_BUDGET_CAP = 250000, TL_GEN_MS = 5, TL_SPLIT_MS = 4;
 const TL = {
   T: null, l0: new Map(), lay: new Map(), bytes: 0, queue: [], ring: { ring: 900, min: 140, max: 900, ema: 0, cool: 0 },
   lastT: 0, ringEff: 0, mains: new Map(), batch: new Map(), draws: 0, drawn: 0, agg: 0, pending: 0, genMs: 0, frameMs: 16.7, focal: -1, placeBins: null, on: false,
@@ -125,18 +125,24 @@ const tlGround = (T, t) => tlMix3(T.g0, T.g1, t);
 // The land cover's ground colour at a point, blended bilinearly between the four nearest cells' class colours (the
 // class is a 1/8 or 1/2 degree cell's majority, MEASURED; its colour a display choice), sea cells left out: the mosaic's
 // corners take it, so the colour runs across a cell's edge instead of stepping there (a film strip of the Story's dive
-// showed 14 km blocks of flat colour at 20 to 120 m a pixel). Cached by corner: corners are exact grid values.
+// showed 14 km blocks of flat colour at 20 to 120 m a pixel). Cached per holon (its four corners, by its numeric id): a
+// string key per corner cost 40 to 50 ms a frame at 4x CPU throttle.
 const TL_LCG = new Map();
+function tlLcCorners(c){
+  const fine = !!(typeof GEODATA !== "undefined" && GEODATA.lc[1]); if (TL_LCG.fine !== fine){ TL_LCG.clear(); TL_LCG.fine = fine; } // the 1/8-degree cells replace the 1/2-degree ones
+  const key = HOLON.pack(c); let v = TL_LCG.get(key); if (v !== undefined) return v;
+  const bd = HOLON.boundsDeg(c); v = [[bd[2], bd[1]], [bd[2], bd[3]], [bd[0], bd[3]], [bd[0], bd[1]]].map(([la, lo]) => tlLcGround(la, lo));
+  if (TL_LCG.size > 60000) TL_LCG.clear(); TL_LCG.set(key, v); return v;
+}
 function tlLcGround(la, lo){
-  const key = la.toFixed(6) + "," + lo.toFixed(6); let v = TL_LCG.get(key); if (v !== undefined) return v;
-  v = null; const L = typeof geoLandcoverAt === "function" ? geoLandcoverAt(la, lo) : null;
+  let v = null; const L = typeof geoLandcoverAt === "function" ? geoLandcoverAt(la, lo) : null;
   if (L){ const st = GEODATA.STEP[L.level], fx = (lo + 180) / st - 0.5, fy = (90 - la) / st - 0.5, c0 = Math.floor(fx), r0 = Math.floor(fy), ax = fx - c0, ay = fy - r0;
     const acc = [0, 0, 0]; let wsum = 0;
     for (const [dr, dc, w] of [[0, 0, (1 - ax) * (1 - ay)], [0, 1, ax * (1 - ay)], [1, 0, (1 - ax) * ay], [1, 1, ax * ay]]){
       if (w <= 0) continue; const e = geoLandcoverAt(90 - (r0 + dr + 0.5) * st, -180 + (c0 + dc + 0.5) * st, L.level);
       if (!e || !e.ground || e.code === 200) continue; for (let k = 0; k < 3; k++) acc[k] += w * e.ground[k] / 255; wsum += w; }
     if (wsum > 0) v = acc.map((x) => x / wsum); }
-  if (TL_LCG.size > 60000) TL_LCG.clear(); TL_LCG.set(key, v); return v;
+  return v;
 }
 // A leaf's geometry, in the metres of its L3 tile's frame (one affine per tile, one draw per tile).
 // Each vertex: position, normal, half width, colour, kind (0 ground, 1 casing, 2 road, 3 building).
@@ -243,6 +249,7 @@ function tlScreen(arr, alpha){
 
 // ---- which holons to draw: detail inside the acuity ring, a household-density mosaic outside
 function tlVisit(F, mpp, capDetail){
+  let splitMs = 0; TL.deferred = 0;
   const T = tlTree(), cx = F.w / 2, cy = F.h / 2, R = TL.ring.ring, detailZoom = mpp < 26;
   const clat = pitch * 180 / Math.PI, clon = ((yaw * 180 / Math.PI + 540) % 360) - 180;
   const mPerDeg = EARTH_M * Math.PI / 180, ppm = F.k / EARTH_M;
@@ -268,7 +275,17 @@ function tlVisit(F, mpp, capDetail){
     if (c.level >= 2){ const t = HOLON.ancestor(c, 2), k = HOLON.pack(t); if (!tiles.has(k)) tiles.set(k, t); }
     const inRing = detailZoom && bx.dist <= R && detail.length < capDetail;
     if (T.isLeaf(c)){ if (inRing){ detail.push(e); ring = Math.max(ring, bx.dist); } else agg.push(e); continue; }
-    if ((inRing || size >= 28) && agg.length + heap.length < capAgg && c.level < HOLON.MAX_LEVEL) for (const k of HOLON.children(c)) offer(k);
+    if ((inRing || size >= 28) && agg.length + heap.length < capAgg && c.level < HOLON.MAX_LEVEL){
+      // a holon whose children's budgets are not yet split costs one kernel split to expand; once this frame has spent
+      // TL_SPLIT_MS splitting, it stays drawn as itself (the finished coarser level) and the next frames go on (a fast dive
+      // split hundreds in one frame: a 650 ms task at desktop 4x CPU). Only the splits count, and the first always runs.
+      const kids = HOLON.children(c);
+      if (!T.B.has(HOLON.pack(kids[0]))){
+        if (splitMs > TL_SPLIT_MS){ agg.push(e); TL.deferred++; continue; }
+        const ts = performance.now(); T.budget(kids[0]); splitMs += performance.now() - ts;
+      }
+      for (const k of kids) offer(k);
+    }
     else agg.push(e);
   }
   TL.ringEff = detail.length >= capDetail ? ring : R;
@@ -328,8 +345,8 @@ function tlDraw(w, h, mpp, sun){
     // where land cover answers, each corner takes the blended class colour there (north-west, north-east, south-east,
     // south-west, as P runs); the holon's own tone, lighting and night stay the holon's
     let C = null;
-    if (T0.lc >= 0){ const bd = HOLON.boundsDeg(c), tn = tlTone(b / Math.max(1e-6, km2)), lit = relA > 0.01 ? 1 : T0.lit;
-      C = [[bd[2], bd[1]], [bd[2], bd[3]], [bd[0], bd[3]], [bd[0], bd[1]]].map(([la, lo]) => { const g = tlLcGround(la, lo); if (!g) return col;
+    if (T0.lc >= 0){ const tn = tlTone(b / Math.max(1e-6, km2)), lit = relA > 0.01 ? 1 : T0.lit;
+      C = tlLcCorners(c).map((g) => { if (!g) return col;
         const g0 = g.map((v) => v * 0.42 * T0.lit), m = tlMix3(g0, T0.g1, tn), q = empty ? Math.max(0.85, tlNight(sun, bx.la, bx.lo)) * lit * 1.6 : tlNight(sun, bx.la, bx.lo) / lit; return [m[0] * q, m[1] * q, m[2] * q]; }); }
     for (const k of [0, 1, 2, 0, 2, 3]){ const cc = C ? C[k] : col; Q[o++] = P[k][0]; Q[o++] = P[k][1]; Q[o++] = 0; Q[o++] = 0; Q[o++] = 0; Q[o++] = cc[0]; Q[o++] = cc[1]; Q[o++] = cc[2]; Q[o++] = 0.9; Q[o++] = 0; }
   }

@@ -338,19 +338,24 @@ const BYTES_PER_NODE = 4+4+2+1 + 4 + 4*4; // lat, lon, locality, activity, node_
 let W = null; // the world
 function rng(seed){ let s = seed>>>0 || 1; return ()=>{ s ^= s<<13; s>>>=0; s ^= s>>>17; s ^= s<<5; s>>>=0; return s/4294967296; }; }
 function gauss(r){ return Math.sqrt(-2*Math.log(r()+1e-12))*Math.cos(6.283185*r()); }
-function buildWorld(n){
+// placing the world's points and rooms at load: yields to the page every ~25 ms (a 1,000,000-point world was one task of
+// 1 s at desktop 4x CPU throttle; the work is the same, cut into short tasks so the page paints and answers meanwhile)
+async function buildWorld(n){
+  let ts = performance.now(); const breathe = async () => { if (performance.now() - ts > 25){ await new Promise((r) => setTimeout(r, 0)); ts = performance.now(); } };
   const G = initPopGrid();
   const r = rng(20261105);
-  const lat = new Float32Array(n), lon = new Float32Array(n), metro = new Uint16Array(n);
+  const lat = new Float32Array(n), lon = new Float32Array(n), metro = new Uint16Array(n), sph = new Float32Array(n * 3), dg = Math.PI / 180;
   const {nCells, nLocs, regionOfMetro, cellLat, cellLon, cellRad, cellLoc, cumW} = G;
   const perMetro = new Uint32Array(nLocs);
   for (let i=0;i<n;i++){
+    if ((i & 16383) === 0) await breathe();
     const u=r();
     let lo=0, hi=nCells-1;
     while (lo<hi){ const mid=(lo+hi)>>>1; if (cumW[mid]<u) lo=mid+1; else hi=mid; }
     const rad=cellRad[lo];
     lat[i]=cellLat[lo]+(r()*2-1)*rad;
     lon[i]=cellLon[lo]+(r()*2-1)*rad;
+    { const a=lat[i]*dg, o=lon[i]*dg, c=Math.cos(a); sph[i*3]=c*Math.sin(o); sph[i*3+1]=Math.sin(a); sph[i*3+2]=c*Math.cos(o); } // the position on the sphere, in this sliced loop
     const k=cellLoc[lo];
     metro[i]=k; perMetro[k]++;
   }
@@ -366,11 +371,12 @@ function buildWorld(n){
   let rooms = 0; const roomOff=[0]; const roomMem=[];
   const addRoom = (members)=>{ for (const m of members) { roomMem.push(m); memberships.push(m, rooms); } roomOff.push(roomMem.length); return rooms++; };
   const familyOf = new Int32Array(n).fill(-1);
-  for (let i=0;i<n;i++){ if (familyOf[i]>=0) continue; const size=2+Math.floor(r()*4); const mem=[i]; for (let j=1;j<size;j++){ const c=pickIn(metro[i]); if (familyOf[c]<0 && c!==i) mem.push(c); } const id=addRoom(mem); for (const m of mem) familyOf[m]=id; }
+  for (let i=0;i<n;i++){ if ((i & 16383) === 0) await breathe(); if (familyOf[i]>=0) continue; const size=2+Math.floor(r()*4); const mem=[i]; for (let j=1;j<size;j++){ const c=pickIn(metro[i]); if (familyOf[c]<0 && c!==i) mem.push(c); } const id=addRoom(mem); for (const m of mem) familyOf[m]=id; }
   const nFamilies = rooms;
   // community rooms: about one room per 25 nodes, sizes lognormal 6..400; 90% locality, 9% region, 1% world
   const nCommunity = Math.max(50, Math.floor(n/25));
   for (let q=0;q<nCommunity;q++){
+    if ((q & 255) === 0) await breathe();
     const size = Math.min(400, Math.max(6, Math.round(Math.exp(2.3+gauss(r)*0.9))));
     const u=r(); const mNode=Math.floor(r()*n); const k=metro[mNode]; const mem=new Set();
     if (u<0.90 && perMetro[k]>=size) while (mem.size<size) mem.add(pickIn(k));
@@ -378,24 +384,27 @@ function buildWorld(n){
     else while (mem.size<size) mem.add(Math.floor(r()*n));
     addRoom([...mem]);
   }
+  await breathe();
   // one public room per region (large), and one global public room
-  const regionRoom=new Uint32Array(REG.length); for (let g=0;g<REG.length;g++){ const mem=new Set(); const size=Math.min(byRegion[g].length, Math.max(200, Math.floor(n/400))); while (mem.size<size) mem.add(pickRegion(g)); regionRoom[g]=addRoom([...mem]); }
+  const regionRoom=new Uint32Array(REG.length); for (let g=0;g<REG.length;g++){ await breathe(); const mem=new Set(); const size=Math.min(byRegion[g].length, Math.max(200, Math.floor(n/400))); while (mem.size<size) mem.add(pickRegion(g)); regionRoom[g]=addRoom([...mem]); }
   const gmem=new Set(); const gsize=Math.min(n, Math.max(500, Math.floor(n/200))); while (gmem.size<gsize) gmem.add(Math.floor(r()*n)); const globalRoom = addRoom([...gmem]);
   // seats: one per ~2000 nodes per locality, at least one for populated localities
   const seatsOff=new Uint32Array(nLocs+1); const seats=[]; for (let k=0;k<nLocs;k++){ const c=perMetro[k]>0?Math.max(1,Math.round(perMetro[k]/2000)):0; for (let j=0;j<c;j++) seats.push(pickIn(k)); seatsOff[k+1]=seats.length; }
   const isSeat = new Uint8Array(n); for (const s of seats) isSeat[s]=1;
+  await breathe();
   // node → rooms CSR, family first
   const cnt=new Uint32Array(n+1); for (let i=0;i<memberships.length;i+=2) cnt[memberships[i]+1]++;
   for (let i=0;i<n;i++) cnt[i+1]+=cnt[i];
   const nodeRooms=new Uint32Array(memberships.length/2); const pos=new Uint32Array(n);
   for (let i=0;i<n;i++){ nodeRooms[cnt[i]+pos[i]++]=familyOf[i]; }
-  for (let i=0;i<memberships.length;i+=2){ const nd=memberships[i], rm=memberships[i+1]; if (rm===familyOf[nd]) continue; nodeRooms[cnt[nd]+pos[nd]++]=rm; }
-  return { n, nLocs, nCells, lat, lon, metro, regionOfMetro, roomOff:Uint32Array.from(roomOff), roomMem:Uint32Array.from(roomMem), nodeOff:cnt, nodeRooms, seatsOff, seats:Uint32Array.from(seats), isSeat, regionRoom, globalRoom, rooms, nFamilies, memberships: memberships.length/2 };
+  await breathe();
+  for (let i=0;i<memberships.length;i+=2){ if ((i & 262143) === 0) await breathe(); const nd=memberships[i], rm=memberships[i+1]; if (rm===familyOf[nd]) continue; nodeRooms[cnt[nd]+pos[nd]++]=rm; }
+  return { n, nLocs, nCells, lat, lon, pos: sph, metro, regionOfMetro, roomOff:Uint32Array.from(roomOff), roomMem:Uint32Array.from(roomMem), nodeOff:cnt, nodeRooms, seatsOff, seats:Uint32Array.from(seats), isSeat, regionRoom, globalRoom, rooms, nFamilies, memberships: memberships.length/2 };
 }
 // ------------------------------------------------------------------ the engines (WASM + JS parity)
 const OUT = 36; let wasm=null, mem=null, bufs=null;
 let simParams = { directNatPm: 420, shapingPm: 780, onionPm: 160 };
-async function loadWasm(){ try { const r = await WebAssembly.instantiateStreaming(fetch("kernel/kernel_scale.wasm?v=51"), {}); wasm = r.instance.exports; mem = wasm.memory; return true; } catch(e){ console.warn("wasm unavailable", e); return false; } }
+async function loadWasm(){ try { const r = await WebAssembly.instantiateStreaming(fetch("kernel/kernel_scale.wasm?v=52"), {}); wasm = r.instance.exports; mem = wasm.memory; return true; } catch(e){ console.warn("wasm unavailable", e); return false; } }
 function uploadWorld(){
   if (!wasm) return;
   const W_ = W; const A = (arr)=>{ const p = wasm.alloc(arr.byteLength); new Uint8Array(mem.buffer, p, arr.byteLength).set(new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength)); return p; };
@@ -646,7 +655,9 @@ function densify(a,b,out){ const m=Math.max(1,Math.ceil(Math.max(Math.abs(b[0]-a
 // fan was a 1.2 s task on a phone at 4x CPU throttle, mostly garbage
 function fanNew(){ return { a: new Float32Array(1 << 16), n: 0 }; }
 function fanGrow(B, k){ if (B.n + k <= B.a.length) return; const a = new Float32Array(Math.max(B.a.length * 2, B.n + k)); a.set(B.a.subarray(0, B.n)); B.a = a; }
-function fanRing(r, B){
+function fanRing(r, B){ const it = fanRingSteps(r, B); while (!it.next().done); }
+// the same fan, yielding every 512 spokes (one large outline was a 0.27 s slice of the sliced upload at desktop 4x CPU)
+function* fanRingSteps(r, B){
   const STEP=6;
   let ay=0, ax=0; for (const p of r){ ay+=p[0]; ax+=p[1]; } ay/=r.length; ax/=r.length;
   const spoke=(p)=>{ const K=Math.max(1,Math.ceil(Math.max(Math.abs(p[0]-ay),Math.abs(p[1]-ax))/STEP)); const o=new Float32Array(3*(K+1)); for (let k=0;k<=K;k++){ const q=xyz(ay+(p[0]-ay)*k/K, ax+(p[1]-ax)*k/K); o[3*k]=q[0]; o[3*k+1]=q[1]; o[3*k+2]=q[2]; } return o; };
@@ -654,7 +665,7 @@ function fanRing(r, B){
   const zipper=(A,Bp)=>{ let a=0,b=0; const na=A.length/3-1, nb=Bp.length/3-1; fanGrow(B, 9*(na+nb));
     while (a<na || b<nb){ if (a<na && (b>=nb || (a+1)/na <= (b+1)/nb)){ tri(A,a,A,a+1,Bp,b); a++; } else { tri(A,a,Bp,b,Bp,b+1); b++; } } };
   const first=spoke(r[0]); let E0=first;
-  for (let i=0;i<r.length;i++){ const E1=(i+1<r.length)?spoke(r[i+1]):first; zipper(E0,E1); E0=E1; }
+  for (let i=0;i<r.length;i++){ const E1=(i+1<r.length)?spoke(r[i+1]):first; zipper(E0,E1); E0=E1; if ((i & 511) === 511) yield; }
 }
 function landFan(rings){ const B=fanNew(); for (const r of rings) fanRing(r, B); return B.a.slice(0, B.n); }
 // The same rings, for questions asked of a point: inside = an odd number of ring edges crossed on a
@@ -741,16 +752,17 @@ function geoUploadSliced(L, step, K, done){
   const ring = (r) => { const c = (r.length > 1 && r[0][0] === r[r.length - 1][0] && r[0][1] === r[r.length - 1][1]) ? r.slice(0, -1) : r; return split(dens(c.concat([c[0]]), true)); };
   const segInto = (pl0, v) => { const pl = dens(pl0, false); for (let j = 0; j + 1 < pl.length; j++){ const a = xyz(pl[j][0], pl[j][1]), b = xyz(pl[j + 1][0], pl[j + 1][1]); v.push(a[0] * 1.001, a[1] * 1.001, a[2] * 1.001, b[0] * 1.001, b[1] * 1.001, b[2] * 1.001); } };
   const mk = (data) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return { b, n: data.length / 3, bytes: data.byteLength }; };
-  const rings = L[1].map(ring), kr = K && K.rings.length ? K.rings.map(ring) : [];
+  // each ring densified in its own step, and its fan built in steps of 512 spokes (generators, run below)
+  const rings = new Array(L[1].length), kn = K && K.rings.length ? K.rings.length : 0;
   // steps: each ring of the fan, each ring of the lakes (appended to a copy for fanK), each polyline of each line kind
   const B = fanNew(); let BK = null; const lines = [[], [], []], shoreK = [];
   const steps = [];
-  for (const r of rings) steps.push(() => fanRing(r, B));
-  if (kr.length){ steps.push(() => { BK = { a: B.a.slice(0, Math.max(B.n, 1 << 16)), n: B.n }; }); for (const r of kr) steps.push(() => fanRing(r, BK)); for (const pl of K.shores) steps.push(() => segInto(pl, shoreK)); }
+  for (let j = 0; j < L[1].length; j++) steps.push(function* (){ rings[j] = ring(L[1][j]); yield; yield* fanRingSteps(rings[j], B); });
+  if (kn){ steps.push(() => { BK = { a: B.a.slice(0, Math.max(B.n, 1 << 16)), n: B.n }; }); for (let j = 0; j < kn; j++) steps.push(function* (){ const rr = ring(K.rings[j]); yield; yield* fanRingSteps(rr, BK); }); for (const pl of K.shores) steps.push(() => segInto(pl, shoreK)); }
   for (let t = 0; t < 3; t++) for (const pl of L[t + 2]) steps.push(() => segInto(pl, lines[t]));
-  let i = 0;
+  let i = 0, cur = null;
   const run = (dl) => { const t0 = performance.now();
-    while (i < steps.length && (performance.now() - t0 < 6)) steps[i++]();
+    while (i < steps.length && (performance.now() - t0 < 6)){ if (!cur) cur = steps[i]() || null; const r = cur ? cur.next() : { done: true }; if (r.done){ cur = null; i++; } }
     if (i < steps.length){ (typeof requestIdleCallback === "function" ? requestIdleCallback(run, { timeout: 200 }) : setTimeout(run, 0)); return; }
     const S = { fan: mk(B.a.slice(0, B.n)), lines: lines.map((v) => mk(new Float32Array(v))), rings };
     if (BK){ S.fanK = mk(BK.a.slice(0, BK.n)); S.shoreK = mk(new Float32Array(shoreK)); }
@@ -875,7 +887,10 @@ function storyHold(){ if (!storyActive) return; storyUserCam = true; if (!storyP
 let uStoryCosVal=2.0, uStoryDensityVal=0.0;
 const seedOriginXyz=(()=>{ const a=47.3769*Math.PI/180, o=8.5417*Math.PI/180; return new Float32Array([Math.cos(a)*Math.sin(o), Math.sin(a), Math.cos(a)*Math.cos(o)]); })();
 function xyz(la,lo){ const a=la*Math.PI/180, o=lo*Math.PI/180; return [Math.cos(a)*Math.sin(o), Math.sin(a), Math.cos(a)*Math.cos(o)]; }
-function uploadPoints(){ const n=W.n; const p=new Float32Array(n*3); for (let i=0;i<n;i++){ const v=xyz(W.lat[i],W.lon[i]); p[i*3]=v[0];p[i*3+1]=v[1];p[i*3+2]=v[2]; } gl.bindBuffer(gl.ARRAY_BUFFER,posBuf); gl.bufferData(gl.ARRAY_BUFFER,p,gl.STATIC_DRAW); gl.bindBuffer(gl.ARRAY_BUFFER,kindBuf); gl.bufferData(gl.ARRAY_BUFFER,W.isSeat,gl.STATIC_DRAW); gl.bindBuffer(gl.ARRAY_BUFFER,actBuf); gl.bufferData(gl.ARRAY_BUFFER,new Uint8Array(n),gl.DYNAMIC_DRAW); npts=n; }
+// every point's position on the unit sphere, once, kept as W.pos (seedStoryNodes reads it); no array per point (a 1,000,000-point
+// world converted its points three times at load: a 3.3 s task at desktop 4x CPU)
+function posOf(i){ const d=Math.PI/180, a=W.lat[i]*d, o=W.lon[i]*d, c=Math.cos(a); W.pos[i*3]=c*Math.sin(o); W.pos[i*3+1]=Math.sin(a); W.pos[i*3+2]=c*Math.cos(o); }
+function uploadPoints(){ const n=W.n; if (!W.pos || W.pos.length !== n*3){ W.pos=new Float32Array(n*3); for (let i=0;i<n;i++) posOf(i); } const p=W.pos; gl.bindBuffer(gl.ARRAY_BUFFER,posBuf); gl.bufferData(gl.ARRAY_BUFFER,p,gl.STATIC_DRAW); gl.bindBuffer(gl.ARRAY_BUFFER,kindBuf); gl.bufferData(gl.ARRAY_BUFFER,W.isSeat,gl.STATIC_DRAW); gl.bindBuffer(gl.ARRAY_BUFFER,actBuf); gl.bufferData(gl.ARRAY_BUFFER,new Uint8Array(n),gl.DYNAMIC_DRAW); npts=n; }
 function addArc(signer,packedTarget,nowSec){
   const target = packedTarget & 0x0FFFFFFF;
   const tier = (packedTarget >>> 28) & 0x7;
@@ -1657,19 +1672,21 @@ function seedStoryNodes(){
     W.lat[i] = SEED_NODES[i].lat;
     W.lon[i] = SEED_NODES[i].lon;
     W.isSeat[i] = 1;
+    if (W.pos) posOf(i);
   }
   for (let i=0; i<REGIONAL_CLUSTER.length && (12+i)<W.n; i++){
     W.lat[12+i] = REGIONAL_CLUSTER[i].lat;
     W.lon[12+i] = REGIONAL_CLUSTER[i].lon;
+    if (W.pos) posOf(12+i);
     if (i % 2 === 0) W.isSeat[12+i] = 1;
   }
   storyActivity = new Uint8Array(W.n);
   storyRingSample = Array.from({length: 180}, () => []);
-  const commCandidates = [];
+  uploadPoints(); // positions from buildWorld, the moved seed nodes updated above; the ring sample reads them
+  const commCandidates = [], P = W.pos;
   const z0 = seedOriginXyz;
   for (let i=12; i<W.n; i++){
-    const v = xyz(W.lat[i], W.lon[i]);
-    const dot = Math.max(-1, Math.min(1, v[0]*z0[0] + v[1]*z0[1] + v[2]*z0[2]));
+    const dot = Math.max(-1, Math.min(1, P[i*3]*z0[0] + P[i*3+1]*z0[1] + P[i*3+2]*z0[2]));
     const angDeg = Math.acos(dot) * 180 / Math.PI;
     const deg = Math.min(179, Math.max(1, Math.floor(angDeg)));
     if (storyRingSample[deg].length < 48) storyRingSample[deg].push(i);
@@ -1681,7 +1698,6 @@ function seedStoryNodes(){
   }
   commCandidates.sort((a, b) => a.ang - b.ang);
   storyCommunityNodes = commCandidates.slice(0, 488).map(c => c.idx);
-  uploadPoints();
 }
 
 function pickRingNode(minDeg, maxDeg) {
@@ -3402,7 +3418,8 @@ async function build(){
   const wasPlaying=playing;
   playing=false; $("play").textContent="▶ run"; $("play").classList.remove("active");
   const n=currentSize; $("status").textContent="placing "+fmt(currentPop)+" people ("+fmt(currentPop*DEVICES_PER_PERSON)+" devices) on land density grid…"; await new Promise(r=>setTimeout(r,30));
-  const t0=performance.now(); W=buildWorld(n); seedStoryNodes(); const t1=performance.now(); uploadWorld(); uploadPoints(); cum=0; lastActivity=null; activeBlocks=[]; actDisp=null; activeArcs=[]; arcCount=0; arcsNeedUpload=true; pruneAndPackArcs(getTime()); computeSustainability();
+  const gap = () => new Promise((r) => setTimeout(r, 0)); // the build's steps as separate tasks
+  const t0=performance.now(); W=await buildWorld(n); await gap(); if (typeof pRelief !== "undefined" && !pRelief) pRelief = prog(RV, RF); await gap(); seedStoryNodes(); /* the relief's program is compiled in the gap above, not in the first frame */ const t1=performance.now(); await gap(); uploadWorld(); await gap(); if (!W.pos) uploadPoints(); /* seedStoryNodes uploaded them */ cum=0; lastActivity=null; activeBlocks=[]; actDisp=null; activeArcs=[]; arcCount=0; arcsNeedUpload=true; pruneAndPackArcs(getTime()); computeSustainability();
   updateStatusLine((t1-t0)/1000);
   if (wasPlaying){ playing=true; $("play").textContent="❚❚ pause"; $("play").classList.add("active"); }
 }

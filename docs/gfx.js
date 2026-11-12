@@ -166,11 +166,14 @@ function gfxOcean(S, asp, sunCam, haze){
 // grid's own density (each 1.5° cell's weight over its scatter square), blurred by 3 px so the cell
 // squares do not show; lit where the kernel's sun is below the horizon.
 let gfxGlow = null;
-function gfxGlowInit(){
+// built in idle slices (a generator stepped under 8 ms a slice: the whole build was one 290 ms task at desktop 4x CPU)
+function* gfxGlowSteps(){
   const G = initPopGrid(), W2 = 1024, H2 = 512, img = new Float32Array(W2 * H2);
   let dmax = 0; const dens = (c) => { const w = G.cumW[c] - (c ? G.cumW[c - 1] : 0), r = cellHalf(G, c); return w / (r * r); };
   for (let c = 0; c < G.nCells; c++) dmax = Math.max(dmax, dens(c));
+  yield;
   for (let c = 0; c < G.nCells; c++){
+    if ((c & 1023) === 1023) yield;
     const r = cellHalf(G, c), d = dens(c) / dmax;
     const x0 = Math.floor((G.cellLon[c] - r + 180) / 360 * W2), x1 = Math.ceil((G.cellLon[c] + r + 180) / 360 * W2);
     const y0 = Math.floor((90 - G.cellLat[c] - r) / 180 * H2), y1 = Math.ceil((90 - G.cellLat[c] + r) / 180 * H2);
@@ -180,15 +183,17 @@ function gfxGlowInit(){
   // the same two box passes as running sums (each pixel adds one and drops one), not 7 reads a pixel a pass: this
   // init was the page's longest task at load on a phone at 4x CPU throttle
   for (let pass = 0; pass < 2; pass++){
-    for (let y = 0; y < H2; y++){ const o = y * W2; let s = 0; for (let k = -R; k <= R; k++) s += img[o + ((k + W2) % W2)];
+    for (let y = 0; y < H2; y++){ if ((y & 63) === 63) yield; const o = y * W2; let s = 0; for (let k = -R; k <= R; k++) s += img[o + ((k + W2) % W2)];
       for (let x = 0; x < W2; x++){ tmp[o + x] = s / (2 * R + 1); s += img[o + ((x + R + 1) % W2)] - img[o + ((x - R + W2) % W2)]; } }
-    for (let x = 0; x < W2; x++){ let s = 0, n = 0; for (let k = 0; k <= R && k < H2; k++){ s += tmp[k * W2 + x]; n++; }
+    for (let x = 0; x < W2; x++){ if ((x & 127) === 127) yield; let s = 0, n = 0; for (let k = 0; k <= R && k < H2; k++){ s += tmp[k * W2 + x]; n++; }
       for (let y = 0; y < H2; y++){ img[y * W2 + x] = s / n; const add = y + R + 1, drop = y - R; if (add < H2){ s += tmp[add * W2 + x]; n++; } if (drop >= 0){ s -= tmp[drop * W2 + x]; n--; } } }
   }
   // scale: the 99th percentile of lit pixels is full brightness (one extreme cell would otherwise dim every other)
+  yield;
   const nzv = []; for (let i = 0; i < img.length; i += 7) if (img[i] > 0) nzv.push(img[i]); nzv.sort((a, b) => a - b);
   const q = nzv.length ? nzv[Math.floor(nzv.length * 0.99)] : 1;
   const u8 = new Uint8Array(W2 * H2); for (let i = 0; i < u8.length; i++) u8[i] = Math.min(255, Math.round(255 * Math.log1p(9 * Math.min(1, img[i] / q)) / Math.log(10)));
+  yield;
   const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
   const rgba = new Uint8Array(W2 * H2 * 4); for (let i = 0; i < u8.length; i++){ rgba[i * 4] = u8[i]; rgba[i * 4 + 3] = 255; } // RGBA: LUMINANCE sampled wrong on one ANGLE/Intel path
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, W2, H2, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
@@ -199,12 +204,19 @@ function gfxGlowInit(){
   const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, V, gl.STATIC_DRAW);
   gfxGlow = { tex, buf, n: V.length / 5, u8, W2, H2 };
 }
+function gfxGlowInit(){ const it = gfxGlowSteps(); while (!it.next().done); } // all at once (callers that need it now)
+function gfxGlowSliced(){
+  const it = gfxGlowSteps(), step = (dl) => { const t0 = performance.now(); let r;
+    do { r = it.next(); } while (!r.done && performance.now() - t0 < 8 && (!dl || dl.didTimeout || dl.timeRemaining() > 1));
+    if (r.done){ gfxDirty(600); return; } (window.requestIdleCallback || ((f) => setTimeout(() => f(null), 16)))(step, { timeout: 200 }); };
+  step(null);
+}
 const NGV = `attribute vec3 p;attribute vec2 uv;uniform mat3 R;uniform float S;uniform vec2 asp;uniform vec3 uSun;varying vec2 vUv;varying float vz;varying float vSun;void main(){vec3 q=R*p;vz=q.z;vSun=dot(p,uSun);vUv=uv;gl_Position=vec4(q.x*S*asp.x,q.y*S*asp.y,0.9,1.0);}`;
 const NGF = `${FP}uniform sampler2D T;uniform float uA;varying vec2 vUv;varying float vz;varying float vSun;void main(){if(vz<0.0)discard;float d=texture2D(T,vUv).r;float night=1.0-smoothstep(-0.14,0.03,vSun);
 float g=pow(d,1.6)*night*uA;vec3 c=vec3(1.0,0.58,0.24)*g*0.62+vec3(1.0,0.84,0.60)*pow(d,5.0)*night*uA*0.55;gl_FragColor=vec4(c*smoothstep(0.0,0.08,vz),1.0);}`;
 function gfxNightGlow(R, S, asp, mpp, a){
   // the glow image is built in an idle slice, not inside the first frame (it fades in when ready)
-  if (a <= 0.004) return; if (!gfxGlow){ if (!GFX.glowSoon){ GFX.glowSoon = true; (window.requestIdleCallback || ((f) => setTimeout(f, 30)))(() => { gfxGlowInit(); gfxDirty(600); }, { timeout: 2000 }); } return; }
+  if (a <= 0.004) return; if (!gfxGlow){ if (!GFX.glowSoon){ GFX.glowSoon = true; (window.requestIdleCallback || ((f) => setTimeout(f, 30)))(() => gfxGlowSliced(), { timeout: 2000 }); } return; }
   const L = gfxProg("glow", NGV, NGF); gfxCommon(L, R, S, asp);
   // a 0.35° texel says nothing below region scale: the glow is gone by 500 m a pixel
   gl.uniform1f(L.u.uA, a * sstep(500, 4000, mpp)); gl.uniform1i(L.u.T, 0); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, gfxGlow.tex);

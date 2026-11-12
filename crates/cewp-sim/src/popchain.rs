@@ -44,6 +44,14 @@ pub const L0_NY: usize = 120;
 /// km² of a cell in row `r` (sphere of radius 6,371.0088 km, as geodata.js).
 #[must_use]
 pub fn cell_km2(r: usize) -> f64 {
+    // the area depends on the row alone: computed once per row (detmath's sine twice per cell made the chain's load,
+    // 4.1 million cells, a 300 ms task on a throttled phone), the same values
+    static ROWS: std::sync::OnceLock<Vec<f64>> = std::sync::OnceLock::new();
+    let t = ROWS.get_or_init(|| (0..(180.0 / CELL_DEG).round() as usize).map(cell_km2_of_row).collect());
+    t.get(r).copied().unwrap_or_else(|| cell_km2_of_row(r))
+}
+
+fn cell_km2_of_row(r: usize) -> f64 {
     let (re, d) = (6_371.008_8_f64, std::f64::consts::PI / 180.0);
     let n = 90.0 - r as f64 * CELL_DEG;
     let s = 90.0 - (r + 1) as f64 * CELL_DEG;

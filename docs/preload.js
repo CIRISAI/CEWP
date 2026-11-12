@@ -13,6 +13,7 @@ const ZP = { lat: 47.3769, lon: 8.5417, started: false, net: false, built: 0, le
 // the Story turns to its target before it dives, but starts the dive within 0.05 rad of it (globe.js loop): the
 // tiles the dive shows are those of every view centred within that slack of the target
 const ZP_SLACK_DEG = 0.05 * 180 / Math.PI;
+let ZP_BUDGET_MPP = 26; // the warm-up stops where the street's own leaves (zpStreetBuild) take over
 const ZP_SLICE_MS = 8;       // longest idle slice of wasm work
 const ZP_RADIUS_DEG = 0.018; // street tiling prebuilt around the centre (about 2 km across)
 const zpIdle = (fn, timeout) => (typeof requestIdleCallback === "function") ? requestIdleCallback(fn, { timeout: timeout || 2000 }) : setTimeout(() => fn({ timeRemaining: () => ZP_SLICE_MS, didTimeout: true }), 50);
@@ -107,7 +108,29 @@ function zpStreetBuild(dl){
   }
   if (ZP.sq.length){ zpIdle(zpStreetBuild, 1000); return; }
   ZP.streetDone = true; zpNote("street build done " + ZP.streetBuilt + " leaves"); if (typeof gfxDirty === "function") gfxDirty(300);
-  zpIdle(zpBuild, 1000);
+  zpIdle(zpBudgets, 500);
+}
+// the tiling's budgets the dive asks for: each view from 400 m a pixel down to street detail, centred on the street, expanded as
+// tlVisit expands it (a holon is split once it is 28 px across), computed in idle slices so the dive's frames find them (they
+// split them in place otherwise: a 500 ms task at desktop 4x CPU, most of it popchain::split)
+function zpBudgets(dl){
+  if (ZP.budgetsDone) return;
+  const T = tlTree();
+  if (!ZP.bq){ const S = ZP.street || { lat: ZP.lat, lon: ZP.lon }, w = cv.clientWidth || 1440, h = cv.clientHeight || 900, cl = Math.cos(S.lat * Math.PI / 180); ZP.bq = []; ZP.bn = 0;
+    for (let mpp = 400; mpp >= ZP_BUDGET_MPP; mpp *= 0.7){
+      const hy = (h / 2 + 40) * mpp / 111320, hx = (w / 2 + 40) * mpp / (111320 * cl), box = [S.lat - hy, S.lon - hx, S.lat + hy, S.lon + hx];
+      let lvl = 3; while (lvl > 1 && ((2 * hy) / (HOLON.STEP[lvl] / HOLON.UPD)) * ((2 * hx) / (HOLON.STEP[lvl] / HOLON.UPD)) > 1600) lvl--;
+      const a0 = HOLON.at(lvl, box[0], box[1]), a1 = HOLON.at(lvl, box[2], box[3]);
+      for (let i = a0.i; i <= a1.i; i++) for (let j = a0.j; j <= a1.j; j++){ const c = HOLON.make(lvl, i, j); if (c) ZP.bq.push([c, mpp, box]); } }
+    zpNote("budgets start " + ZP.bq.length); }
+  const t0 = performance.now();
+  while (ZP.bq.length && performance.now() - t0 < ZP_SLICE_MS && (!dl || dl.didTimeout || dl.timeRemaining() > 1)){
+    const [c, mpp, box] = ZP.bq.pop(), b = HOLON.boundsDeg(c); ZP.bn++;
+    if (b[2] < box[0] || b[0] > box[2] || b[3] < box[1] || b[1] > box[3] || !(T.budget(c) > 0) || T.isLeaf(c) || c.level >= HOLON.MAX_LEVEL) continue;
+    if (HOLON.STEP[c.level] / HOLON.UPD * 111320 / mpp >= 28) for (const k of HOLON.children(c)) ZP.bq.push([k, mpp, box]);
+  }
+  if (ZP.bq.length){ zpIdle(zpBudgets, 1000); return; }
+  ZP.budgetsDone = true; zpNote("budgets done " + ZP.bn); zpIdle(zpBuild, 1000);
 }
 // the street act waits on this (globe.js storyMicroSetup / storyMicroTick), as it waits on the search
 function zpStreetReady(){ return !ZP.street || ZP.streetDone; }
