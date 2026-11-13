@@ -86,12 +86,12 @@
   },
   "grid0": {
    "asset": "docs/geo/holon/grid0.json",
-   "asset_bytes": 281496,
-   "asset_sha256": "2a981c4dfbbcbd57877a1c825a617ab63bac8adb970672ea19b984981a5e48ee",
+   "asset_bytes": 818148,
+   "asset_sha256": "ef66449ea0508db4ea4317417fdcdda3271cb7701d8282f85cbd323fed6eb549",
    "class": "MODEL",
    "dataset": "documents gathered by CIRISHolon's scout via CIRISHolon",
    "envelope": null,
-   "holon_commit": "d71d610d514eeeffded3820ba9a9f17088975470",
+   "holon_commit": "539b0d27f30d19a5df2a02e20d35bd2e50a40d2a",
    "ledger": "holon-grid0",
    "notice": "rows read from documents are facts quoted with their sources, each with its licence as read. The 700 rows with read = dataset are an extract of Ember's database under CC BY 4.0 and are covered by the attribution block, not by 'facts quoted'",
    "reference": "GRID-0 (a table of priors)",
@@ -101,16 +101,16 @@
    ],
    "source_files": {
     "grid_table.json": {
-     "bytes": 1178832,
+     "bytes": 3467868,
      "path": "conformance/scene/tables/grid0/grid_table.json",
-     "sha256": "818fb0ab99ee8b2aa6b10566fea4cf1bd35910525182c1dbc492e326151198c0"
+     "sha256": "fd6ed588c8360abfb5c1ab9c55d0c11ae3c71012dc61f282ae674d877afb006f"
     }
    },
    "verdict": {
     "all_rows": "unresolved",
     "reason": "priors gathered from documents; nothing scored. Web pages were read through a fetch tool's extraction, not raw; 52 US state rows were transcribed by eye and are rated B for it"
    },
-   "version": 3
+   "version": 4
   },
   "household0_de": {
    "asset": "docs/geo/holon/household0_de.json",
