@@ -15,7 +15,8 @@
 //
 // KINDS (world z is up):
 //   1 quad, 9 patch   flat rectangle in the plane z = pos.z, size[0] by size[1], turned by angle about z
-//   2 line            a thin tube from pos to aux, WIDTH size[0]
+//   2 line            a thin tube from pos to aux, WIDTH size[0] (a batch with `ribbon: true`: a camera-facing
+//                     ribbon WIDTH size[0] DEVICE PIXELS, see RIBBON)
 //   3 arc             a quadratic Bezier from pos to aux, WIDTH size[0], bent by its CONTROL point:
 //                     the chord's midpoint raised size[1] along world z and moved size[2] along
 //                     the horizontal across the chord (z x chord, unit). size[1] = size[2] = 0
@@ -24,8 +25,13 @@
 //   4 disc            flat 24-gon in the plane z = pos.z, radius size[0]
 //   10 glyph          its SHAPE is the low four bits of `variant` (see GLYPHS): shape 0, DISC, is the
 //                     disc above; shapes 1..15 are a camera-facing square of half size size[0]
-//   5 box, 6 prism    base centre pos, size = (x, y, z extents), turned by angle about z (prism: flat top)
-//                     With bit 3 of `variant` set (0x08, VARIANT_ORIENT) the box is ORIENTED: aux is
+//   5 box, 6 prism    base centre pos, size = (x, y, z extents), turned by angle about z.
+//                     On a PRISM, the low three bits of `variant` (0x07, VARIANT_PRISM_TOP) choose its
+//                     roof/top mesh from the closed list PRISM_* (`0` FLAT, `1` GABLE_X, `2` GABLE_Y,
+//                     `3` HIPPED, `4` SHED, `5` PYRAMID, `6` COURTYARD; `7` falls back to FLAT), all
+//                     normalized to x, y in [-0.5, 0.5], z in [0, 1]. A KIND.PRISM batch splits cleanly by
+//                     `variant & 0x07` while preserving colour, material, orient, shadows and resident().
+//                     With bit 3 of `variant` set (0x08, VARIANT_ORIENT) the box or prism is ORIENTED: aux is
 //                     its local z axis (any length; zero means world z), size.z runs along it from
 //                     pos, and angle turns its local x about that axis, starting from world x
 //                     projected onto the plane across the axis (world y when the axis is along x).
@@ -73,7 +79,8 @@
 //   10 glyph          shape 0 (DISC): that circle; shapes 1..15: GLYPHS, in a square of half size
 //                     size[0] px centred at pos, turned by angle
 //   2 line, 3 arc     from pos to aux, width size[0] px, flat ends (an arc is straight here);
-//                     FLOW as on a world line (VARIANT_FLOW, see FLOW)
+//                     FLOW as on a world line (VARIANT_FLOW, see FLOW); round caps and a DASH, see
+//                     SCREEN SHAPES below
 //   11 run            a text run from the text provider's atlas (`./text.js`): rectangle
 //                     size[0] by size[1] centred at pos, its top-left rounded to a whole pixel;
 //                     u0 = aux[0], v0 = aux[1], u1 = aux[2], v1 = angle; atlas page = variant
@@ -85,6 +92,35 @@
 //                     rgba.a. The core puts one slot in a batch, so the first record names it.
 //                     A batch whose slot holds no texture is skipped (stats().missingImages).
 // Shapes are cut by a signed distance in the fragment stage, with about 1 px of antialiasing.
+// SCREEN SHAPES (2026-11-23), each by a bit of `variant` (the colour mode keeps the top two bits):
+//   ROUND CAPS  a line or arc with VARIANT_ROUND (0x02): a round cap of the half width at each end
+//               (the shape is the capsule, one mark: a translucent line is blended once). Until this
+//               date the bit was ignored on screen and the ends were flat. A round FLOW line's dashes
+//               run along its body, its caps taking the ends' values.
+//   DASH        a line or arc with VARIANT_DASH (0x08) and size[1] > 0: a static dash pattern along
+//               it, size[1] px on, size[2] px off (0: as on), the pattern's place at pos being aux[2]
+//               px (Canvas's lineDashOffset: the dashes move toward pos as it grows). Each dash ends
+//               as the line does: flat, or round with VARIANT_ROUND (each dash a capsule). FLOW, when
+//               also set, wins (the dash is not drawn).
+//   STROKE      a disc, or a quad or patch, with VARIANT_STROKE (0x08, the same bit; the kinds
+//               differ): the outline only, a band of the given width CENTRED on it (as Canvas strokes):
+//               a disc's width is size[1] px (§1's "ring width"), a rectangle's aux[1] px (aux[0] is
+//               its corner radius). A disc so is a ring of any width.
+//   GRADIENT    a disc with VARIANT_GRADIENT (0x10) and no stroke: a radial gradient fill from an
+//               INNER colour on an inner circle to the record's colour (after the colour mode; in RAMP
+//               mode t 0) on its rim. Inner rgb = aux[0..2] (0..1), inner alpha = pos[2] (0..1); the
+//               inner circle's centre (the focal point) is (size[1], size[2]) px from the disc's
+//               centre (y down), held inside 0.98 of the radius, and its radius is `angle` px, held
+//               inside 0.98 of what is left (0: a point). For a pixel, t is the largest value for
+//               which the circle centred at mix(focal, centre, t), of radius mix(inner, disc's, t),
+//               passes through it, clamped to 0..1: Canvas's createRadialGradient(focal, inner,
+//               centre, radius) with two stops; t = |pixel - centre| / radius when the focal point is
+//               the centre and the inner radius 0, and inside the inner circle it is 0. The
+//               colour is mixed PREMULTIPLIED (rgb x alpha, then divided), so a stop that is
+//               transparent fades the other's colour, not toward black; DIM applies to both stops,
+//               FADE to the whole. Taken per pixel: no bands but the target's own 8-bit steps.
+// On a glyph (kind 10) these bits are its shape and nothing here applies. The core (lib.rs) emits
+// none of them; a host packing its own screen records uses them (INTERFACE.md section 17).
 // Other kinds in a screen batch, a run or an image in a world batch, and a run with no provider
 // bound are skipped. The viewport is `opts.viewport` ([x, y, w, h], as GL has it) or, without it,
 // gl.getParameter(gl.VIEWPORT), which allocates: a host that draws screen batches every
@@ -99,7 +135,7 @@
 //                                      else the buffer is reallocated; the handle stays h
 //   drawer.release(h)                  frees it; h may be handed out again by resident()
 //   batch = { kind, handle: h, first, count, offset, params, screen?, coarse?, shade?,
-//             castShadow?, slot?, vp?, pixelsPerUnit?, blend?, globe? }
+//             castShadow?, slot?, vp?, pixelsPerUnit?, blend?, globe?, ribbon? }
 //                                      records first .. first + count - 1 of that buffer,
 //                                      drawn with NO upload. `first` defaults to 0.
 // Everything else about a resident batch is a `bytes` batch's: one handle may hold many
@@ -212,6 +248,43 @@
 // the horizontal across it (half discs for round ends), which is what a map wants;
 // `flatLines` defaults to true when `opts.depthTest` is false, else false. A vertical line
 // has no horizontal across it that means anything: draw those as tubes.
+//
+// RIBBON (2026-11-23), per WORLD batch of lines or arcs: `ribbon: true` draws every record of the
+// batch as a CAMERA-FACING RIBBON whose width is in DEVICE PIXELS, whatever its depth: the
+// centre line (pos to aux; an arc bent as above) is projected, and each vertex is moved in pixels
+// across the line's direction on screen (the derivative of the projection along the line, exact at
+// every vertex) and, at an end, along it. WIDTH = size[0] px, raised by FLOOR (or FLOOR_CASING on a
+// casing) as a least HALF width in px, so a record of width 0 is FLOOR wide. Coverage, per pixel:
+//   cov = clamp(hw + 0.5 - dist, 0, 1)   hw the half width; dist the pixel's distance in pixels
+//                                        from the centre line (on a round cap, from the end point)
+// so the edge is antialiased over one pixel and the coverage summed across a line is its width
+// (tools/webgpu_parity.py's ribbon mode measures exactly that). The distance is linear on the
+// SCREEN at every depth (the vertex stage hands over a w and w alone, and the fragment stage
+// divides), so a ribbon under a perspective vp is as wide at its far end as at its near end.
+// ENDS: flush (the default) runs HALF A PIXEL past pos and aux with no falloff along the line, as
+// the twin's own antialiased lines do, so the segments of a polyline meet with no gap; with
+// VARIANT_ROUND each end is a round cap of the half width. A record whose pos equals its aux is
+// then a DOT: a camera-facing disc of diameter size[0] px (its coverage summed is
+// pi (hw^2 + 1/12)). A flush record of no length is a size[0] x 1 px bar.
+// Mesh: a line is 4 vertices and 2 triangles (its two ends, each half a pixel or a cap's reach past
+// it); an arc 38 and 36 (16 segments, as its tube, and a cross-section past each end).
+// What a ribbon is: UNLIT (even under `flatLit`; its normal would be the camera's), receives no
+// shadow and CASTS NONE (it is left out of the shadow map), not culled. Its depth is its centre
+// line's at every pixel, as a camera-facing square's is: a ribbon LAID ON a surface seen at a
+// slant is half hidden by the surface's nearer side with the depth test on, so a host lifts it or
+// draws it with `depthTest: false` (the twin's globe does the second). A fragment whose coverage
+// is under 1/255 is discarded (no depth where nothing is drawn). Colour modes, DIM, FADE, the
+// surface class (casing or road, so A_CASING and A_ROAD), the RING, FLOW (its dashes along the
+// line as on a tube; a round cap's reach estimated as FLOW's softness is), `blend`, GLOBE (taken
+// at the centre line's point), `vp` and `pixelsPerUnit` per batch, and resident buffers all apply
+// as to any world line. `flatLines` does not: a ribbon batch is a ribbon in every draw().
+// NEAR PLANE: a ribbon LINE is cut where it crosses the near plane (clip z + w = 0), so a line from
+// behind the eye is drawn from where it enters the view; a ribbon ARC is not cut (a sample behind
+// the eye projects wrongly), so a host splits an arc that crosses it.
+// Screen batches do not read `ribbon` (a screen line is already a quad in pixels). The core
+// (lib.rs) has no such field: it is a backend option, like `coarse`, and a record's size[0] is a
+// world width to the core's bounds, pick and report, so a core consumer that wanted ribbons would
+// need the core to learn this (INTERFACE.md section 17 says so).
 //
 // GLYPHS (kind 10). The low four bits of `variant` are the SHAPE, a closed list (GLYPH):
 //   0 DISC  1 ARROW  2 TICK  3 CROSS  4 RING  5 BAR  6 DOCUMENT  7 PHOTO  8 VIDEO  9 CHAT
@@ -502,6 +575,27 @@ export const GLYPH = Object.freeze({
 });
 /** Bit 3 of `variant` on a box or prism: oriented, aux is its local z axis (see KINDS). */
 export const VARIANT_ORIENT = 0x08;
+// SCREEN SHAPES (2026-11-23): on a SCREEN line or arc, bit 3 is a static DASH; on a screen disc
+// or quad (or patch), bit 3 is a STROKE; on a screen disc, bit 4 a radial GRADIENT. See SCREEN BATCHES.
+export const VARIANT_DASH = 0x08, VARIANT_STROKE = 0x08, VARIANT_GRADIENT = 0x10;
+/** The low three bits of a prism's `variant`: its roof/top form (0..6, see KINDS). */
+export const VARIANT_PRISM_TOP = 0x07;
+export const PRISM_FLAT = 0;
+export const PRISM_GABLE_X = 1;
+export const PRISM_GABLE_Y = 2;
+export const PRISM_HIPPED = 3;
+export const PRISM_SHED = 4;
+export const PRISM_PYRAMID = 5;
+export const PRISM_COURTYARD = 6;
+export const PRISM = Object.freeze({
+  FLAT: PRISM_FLAT,
+  GABLE_X: PRISM_GABLE_X,
+  GABLE_Y: PRISM_GABLE_Y,
+  HIPPED: PRISM_HIPPED,
+  SHED: PRISM_SHED,
+  PYRAMID: PRISM_PYRAMID,
+  COURTYARD: PRISM_COURTYARD,
+});
 /** Bits 4..5 of `variant` on a lit mark: its material (see MATERIAL at the top). */
 export const VARIANT_MATERIAL = 0x30;
 export const MATERIAL = Object.freeze({ KIND: 0x00, MATTE: 0x10, METAL: 0x20, GLOW: 0x30 });
@@ -661,7 +755,8 @@ attribute vec4 i_meta;     // kind, detail, flags, variant as 0..255
 uniform mat4 u_vp;
 uniform vec3 u_offset;
 uniform vec4 u_eye;        // homogeneous eye: xyz - p*w points from p to the viewer
-uniform vec2 u_mode;       // x: 0 sphere, 1 tube, 2 scaled-and-turned, 3 bent tube (arc); y: radius scale
+uniform vec2 u_mode;       // x: 0 sphere, 1 tube, 2 scaled-and-turned, 3 bent tube (arc), 4 triangle, 5 ribbon line,
+                           // 6 ribbon arc (RIBBON); y: radius scale
 uniform vec3 u_pix;        // half the viewport's height; pixels per world unit if given, else 0; kind code
                            // (0 other, 1 quad, 2 patch, 3 line or arc, 4 disc, 5 box or prism, 6 glyph)
 uniform vec4 u_wview;      // the CAMERA's viewport as GL has it: x, y (from the bottom), width, height, in pixels
@@ -677,16 +772,21 @@ uniform float u_lno;       // the normal offset for the shadow lookup, in world 
 varying PF vec4 v_ls;      // the position in the light's clip space
 #endif
 varying mediump float v_mat; // the material (0 kind, 1 matte, 2 metal, 3 glow)
-varying mediump vec3 v_n;
+varying mediump vec3 v_n;  // the normal. A RIBBON's (a, b, 1) times w / w0: a its pixels across from its centre line,
+                           // b its pixels along it (a round-ended LINE: from its middle; an ARC: beyond its end on a
+                           // round cap; 0 on a flush end), w the clip w, w0 the clip w at the line's middle: the
+                           // fragment stage divides by z, which makes a and b linear on the SCREEN (perspective-correct
+                           // interpolation of a w and of w alone)
 varying mediump vec3 v_v;
 varying lowp vec4 v_c;
 varying mediump vec4 v_dim;     // rgb: DIM; a: the alpha multiplier (class times FADE)
 varying PF vec2 v_np;      // the field's position; a glyph's place in its square (-1..1, y up); a FLOW line's
                            // dash coordinate and its lower clamp (see v_sp)
 varying PF vec3 v_fp;      // pixels per field unit; the field's amplitude (0 off); which field (0 ground, 1 canopy, 2 roof)
-                           // (a FLOW line, which has no field: x is pixels per dash cycle, y and z 0)
-varying PF vec2 v_sp;      // x: 0; a glyph's shape (1..15); 16 a FLOW line. y: the glyph's half size in pixels;
-                           // the flow's upper clamp
+                           // (a FLOW line, which has no field: x is pixels per dash cycle, y and z 0; a RIBBON: y its
+                           // half width in pixels, z a round-ended line's half length in pixels)
+varying PF vec2 v_sp;      // x: 0; a glyph's shape (1..15); 16 a FLOW line; 32 more on a RIBBON. y: the glyph's
+                           // half size in pixels; the flow's upper clamp
 #ifndef HD_SHADOW
 varying mediump vec2 v_glb;  // GLOBE: x the unit normal about the centre dotted with the sun, y with the view vector
 #endif
@@ -717,7 +817,15 @@ void main() {
   vec3 p;
   vec3 n;
   vec3 o = i_pos + u_offset;
-  bool tri = u_mode.x > 3.5;             // a TRIANGLE: pos, size and aux are its three corners
+  bool tri = u_mode.x > 3.5 && u_mode.x < 4.5;   // a TRIANGLE: pos, size and aux are its three corners
+  bool rib = u_mode.x > 4.5;             // a RIBBON line (5) or arc (6): camera-facing, a width in pixels
+  bool arcm = u_mode.x > 2.5 && u_mode.x < 3.5 || u_mode.x > 5.5;   // bent by its control point
+  vec3 rC = vec3(0.0);                   // a ribbon's centre-line point and its direction (d/dt) there
+  vec3 rD = vec3(0.0);
+  float rHw = 0.0;                       // a ribbon's half width in pixels (after FLOOR)
+  float rW0 = 1.0;                       // a ribbon's clip w at its middle (v_n)
+  vec4 rA = vec4(0.0, 0.0, 0.0, 1.0);    // a ribbon LINE's two ends in clip space (after the near plane's cut)
+  vec4 rB = vec4(0.0, 0.0, 0.0, 1.0);
   if (tri) {
     vec3 tb = i_size + u_offset;
     vec3 tc = i_aux + u_offset;
@@ -732,9 +840,28 @@ void main() {
     vec3 d = i_aux - i_pos;
     // Along the axis: t in [0, 1] on the body; a cap's vertices lie beyond, by e radii.
     float t = clamp(a_p.z, 0.0, 1.0);
+    if (rib && !arcm) {
+      // A ribbon line is cut where it crosses the near plane (clip z + w = 0): the part behind it
+      // is not drawn, and its end there projects. Wholly behind: no area at all.
+      vec4 qa = u_vp * vec4(o, 1.0);
+      vec4 qb = u_vp * vec4(o + d, 1.0);
+      float fa = qa.z + qa.w;
+      float fb = qb.z + qb.w;
+      float t0 = 0.0;
+      float t1 = 1.0;
+      if (fa < 0.0 && fb < 0.0) { t0 = 0.0; t1 = 0.0; }
+      else if (fa < 0.0) t0 = fa / (fa - fb);
+      else if (fb < 0.0) t1 = fa / (fa - fb);
+      t = mix(t0, t1, t);
+      rA = mix(qa, qb, t0);
+      rB = mix(qa, qb, t1);
+      rW0 = 0.5 * (rA.w + rB.w);
+    } else if (rib) {
+      rW0 = (u_vp * vec4(o + 0.5 * d, 1.0)).w;
+    }
     vec3 c0 = o + d * t;     // the centre line's point at t
     vec3 dd = d;             // its direction
-    if (u_mode.x > 2.5) {
+    if (arcm) {
       // An arc: the quadratic Bezier o -> ctrl -> o + d, ctrl from size[1] (up) and size[2] (across).
       vec3 hz = vec3(d.xy, 0.0);
       float hl = length(hz);
@@ -762,6 +889,22 @@ void main() {
       fU = t;
       fLen = length(d);
     }
+    float fl = liney ? (bit0 > 0.5 ? u_params[5].y : u_params[6].x) : 0.0;
+    if (rib) {
+      // Laid out in pixels after the projection (below): here only the centre line, its
+      // direction and the half width, which FLOOR raises in pixels as it does a tube's.
+      rC = c0;
+      rD = dd;
+      rHw = max(0.5 * abs(i_size.x), fl);
+      p = c0;
+      n = vec3(0.0, 0.0, 1.0);
+      if (flow) {
+        // a cap's reach in pixels, as a share of the mark's length in pixels (estimated as FLOW's)
+        float ext = bit1 > 0.5 ? rHw + 1.0 : 0.5;
+        fU += a_p.y * ext / max(fLen * ppuAt((u_vp * vec4(c0, 1.0)).w), 1e-6);
+        fC = c0;
+      }
+    } else {
     float len = length(dd);
     vec3 dn = len > 1e-20 ? dd / len : vec3(0.0, 0.0, 1.0);
     vec3 up = abs(dn.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
@@ -769,7 +912,6 @@ void main() {
     vec3 by = cross(dn, bx);
     float r = i_size.x * u_mode.y;
     float e = liney && bit1 > 0.5 ? a_p.z - t : 0.0;
-    float fl = liney ? (bit0 > 0.5 ? u_params[5].y : u_params[6].x) : 0.0;
     if (fl > 0.0) {
       // the street floor: at least this many pixels of half width, measured on the centre line
       r = max(r, fl / ppuAt((u_vp * vec4(c0, 1.0)).w));
@@ -779,6 +921,7 @@ void main() {
     if (flow) {
       fU += e * r / max(fLen, 1e-6);   // a round cap's reach, so u is affine along the mark
       fC = c0;
+    }
     }
   } else if (bill) {
     // The camera's right and up in world units, from vp alone: right keeps clip y and w
@@ -803,6 +946,14 @@ void main() {
     float c = cos(i_angle);
     float sn = sin(i_angle);
     vec3 q = a_p * s;
+    vec3 ln = a_n;
+    if (kc > 4.5 && kc < 5.5) {
+      float sm = max(max(abs(s.x), abs(s.y)), max(abs(s.z), 1e-20));
+      vec3 us = s / sm;
+      vec3 tn = a_n * vec3(us.y * us.z, us.z * us.x, us.x * us.y);
+      float tnl = length(tn);
+      if (tnl > 1e-20) ln = tn / tnl;
+    }
     if (orient) {
       // The box's own frame: z along aux; x from world x (world y if aux is along x) laid
       // across it, then turned by angle about z.
@@ -814,10 +965,10 @@ void main() {
       vec3 ex = c * x0 + sn * y0;
       vec3 ey = cross(ez, ex);
       p = o + ex * q.x + ey * q.y + ez * q.z;
-      n = ex * a_n.x + ey * a_n.y + ez * a_n.z;
+      n = ex * ln.x + ey * ln.y + ez * ln.z;
     } else {
       p = o + vec3(c * q.x - sn * q.y, sn * q.x + c * q.y, q.z);
-      n = vec3(c * a_n.x - sn * a_n.y, sn * a_n.x + c * a_n.y, a_n.z);
+      n = vec3(c * ln.x - sn * ln.y, sn * ln.x + c * ln.y, ln.z);
     }
   }
   v_n = n;
@@ -836,7 +987,7 @@ void main() {
   float cm = floor(var / 64.0);
   bool ramp = cm > 0.5 && cm < 1.5;
   bool tint = cm > 1.5 && cm < 2.5;
-  bool tube = u_mode.x > 0.5 && u_mode.x < 1.5 || u_mode.x > 2.5 && u_mode.x < 3.5;
+  bool tube = u_mode.x > 0.5 && u_mode.x < 1.5 || u_mode.x > 2.5 && u_mode.x < 3.5 || rib;
   vec3 rgb = i_color.rgb;
   float dens = 0.0;
   if (ramp) {
@@ -862,6 +1013,38 @@ void main() {
     if (bit2 > 0.5) fk = 1.0;                                            // a disc with the canopy field
   }
   gl_Position = u_vp * vec4(p, 1.0);
+  vec3 rq = vec3(0.0);   // a ribbon's v_n
+  float rH = 0.0;        // a round-ended ribbon LINE's half length in pixels (v_fp.z)
+  if (rib) {
+    // RIBBON: the centre line's point projected, then moved in PIXELS: across the line's direction
+    // on screen by the half width and one pixel of coverage falloff, and beyond an end by a round
+    // cap's half width and that pixel (a flush end by half a pixel). A LINE's mesh is its two ends
+    // alone (4 vertices): its direction and length on screen are its projected ends', and the
+    // pixels along it from its middle go to the fragment stage, which takes a round cap's distance
+    // from them. An ARC's direction on screen is the derivative of the projection along it, exact
+    // at every vertex, and a cap's own vertices carry the pixels beyond the end. A line with no
+    // length (a DOT) takes the screen's x.
+    vec2 hv = 0.5 * u_wview.zw;
+    float ext = bit1 > 0.5 ? rHw + 1.0 : 0.5;
+    vec2 T;
+    float along;
+    if (arcm) {
+      vec4 rd = u_vp * vec4(rD, 0.0);
+      T = (rd.xy * gl_Position.w - gl_Position.xy * rd.w) * hv;
+      along = bit1 > 0.5 ? abs(a_p.y) * ext : 0.0;
+    } else {
+      T = (rB.xy / rB.w - rA.xy / rA.w) * hv;
+      float L = length(T);
+      along = bit1 > 0.5 ? (a_p.z - 0.5) * L + a_p.y * ext : 0.0;
+      rH = bit1 > 0.5 ? 0.5 * L : 0.0;
+    }
+    float tl = length(T);
+    T = tl > 0.0 ? T / tl : vec2(1.0, 0.0);
+    vec2 off = vec2(-T.y, T.x) * (a_p.x * (rHw + 1.0)) + T * (a_p.y * ext);
+    gl_Position.xy += off / hv * gl_Position.w;
+    float wr = gl_Position.w / max(abs(rW0), 1e-20);
+    rq = vec3(a_p.x * (rHw + 1.0), along, 1.0) * wr;
+  }
 #ifdef HD_SHADOW
   v_ls = u_lvp * vec4(p + n * u_lno, 1.0);
 #endif
@@ -902,6 +1085,12 @@ void main() {
     v_np = vec2(fU * fN - ph, -ph);
     v_sp = vec2(16.0, fN - ph);
     v_fp = vec3(fLen * ppuAt((u_vp * vec4(fC, 1.0)).w) / fN, 0.0, 0.0);
+  }
+  if (rib) {
+    v_n = rq;
+    v_fp.y = rHw;
+    v_fp.z = rH;
+    v_sp.x += 32.0;
   }
 }
 `;
@@ -976,6 +1165,21 @@ void hd_main() {
     ring = 1.0 - smoothstep(0.85, 1.0, length(min(abs(gl_FragCoord.xy - v_ring.xy) / v_ring.z, vec2(8.0))));
   }
   float gk = floor(v_sp.x + 0.5);
+  if (gk > 31.5) {
+    // A RIBBON: unlit, receives no shadow; its coverage from its distance to the centre line in
+    // pixels (to the end point on a round cap), about one pixel of falloff; no depth where none.
+    float rc = clamp(v_fp.y + 0.5 - length(vec2(v_n.x / v_n.z, max(abs(v_n.y / v_n.z) - v_fp.z, 0.0))), 0.0, 1.0);
+    if (rc < 0.004) discard;
+    vec3 rb = v_c.rgb;
+    float ra = 1.0;
+    if (gk > 47.5) {
+      vec2 fl = hd_flow(clamp(v_np.x, v_np.y, v_sp.y), clamp(1.5 / max(v_fp.x, 0.001), 0.02, 0.25));
+      rb = mix(rb, vec3(1.0), fl.x);
+      ra = fl.y;
+    }
+    gl_FragColor = vec4(rb * v_dim.rgb, v_c.a * v_dim.a * ring * ra * rc);
+    return;
+  }
   if (gk > 0.5 && gk < 15.5) {
     // A glyph's shape: unlit, receives no shadow; where it covers under half, no depth.
     vec2 g = hd_glyphCov(gk, v_np, v_sp.y);
@@ -1082,13 +1286,16 @@ uniform float u_smode;   // 0 rectangle, 1 circle, 2 line, 3 run or image
 uniform vec4 u_sparams[8];
 varying PF vec2 v_a;     // max(v_a, v_b) = |local| - (half - radius): small near every edge; a glyph's own pixel
 varying PF vec2 v_b;
-varying PF vec2 v_uv;    // a run's or image's texture place; a FLOW line's dash coordinate and lower clamp
+varying PF vec2 v_uv;    // a run's or image's texture place; a FLOW line's dash coordinate and lower clamp;
+                         // a DASH's on and off lengths; a GRADIENT's focal point from the centre in pixels
 varying PF float v_r;    // the corner radius; a glyph's half size
-varying mediump float v_page;   // a run's atlas page; for a shape: 0, a glyph's shape (1..15), 16 a FLOW line
+varying mediump float v_page;   // a run's atlas page; for a shape: 0, a glyph's shape (1..15), 16 a FLOW line,
+                                // 17 a DASHED line, 18 a STROKE, 19 a GRADIENT disc
 varying lowp vec4 v_c;
 varying mediump float v_fade;
-varying lowp vec3 v_k;   // a glyph's ink, or the white a FLOW line's dashes go toward (both times DIM)
-varying PF vec2 v_fl;    // a FLOW line: the upper clamp, pixels per dash cycle
+varying lowp vec3 v_k;   // a glyph's ink, or the white a FLOW line's dashes go toward, or a GRADIENT's inner colour (all times DIM)
+varying PF vec2 v_fl;    // a FLOW line: the upper clamp, pixels per dash cycle; a DASH: the pattern's place at the
+                         // centre; a STROKE: its half width; a GRADIENT: its inner alpha
 vec3 hd_ink(vec3 c) {
   if (dot(c, vec3(0.2126, 0.7152, 0.0722)) > 0.45) {
     return vec3(0.08);
@@ -1100,6 +1307,18 @@ void main() {
   float shape = mod(var, 16.0);
   bool gly = u_smode > 0.5 && u_smode < 1.5 && i_meta.x > 9.5 && shape > 0.5;   // a glyph of shape 1..15
   bool flow = u_smode > 1.5 && u_smode < 2.5 && mod(floor(var / 4.0), 2.0) > 0.5;
+  // SCREEN SHAPES (2026-11-23): round caps and a static dash on a line; a stroke of a disc or a
+  // rectangle; a radial gradient on a disc (the header's SCREEN BATCHES)
+  float kd = floor(i_meta.x + 0.5);
+  bool lineM = u_smode > 1.5 && u_smode < 2.5;
+  bool discM = u_smode > 0.5 && u_smode < 1.5 && kd > 3.5 && kd < 4.5;   // a disc, not a glyph
+  bool bit3 = mod(floor(var / 8.0), 2.0) > 0.5;
+  bool roundL = lineM && mod(floor(var / 2.0), 2.0) > 0.5;
+  bool dash = lineM && !flow && bit3 && i_size.y > 0.0;
+  bool strk = (u_smode < 0.5 || discM) && bit3;
+  bool grad = discM && !strk && mod(floor(var / 16.0), 2.0) > 0.5;
+  float sw = strk ? abs(u_smode < 0.5 ? i_aux.y : i_size.y) : 0.0;   // the stroke's width
+  float blen = 0.0;                                                    // a line's length
   v_k = vec3(0.0);
   v_fl = vec2(0.0);
   vec2 o = i_pos.xy + u_soffset.xy;
@@ -1134,9 +1353,15 @@ void main() {
       if (len > 1e-6) ux = d / len;
       c = o + 0.5 * d;
       hs = vec2(0.5 * len, 0.5 * abs(i_size.x));
+      blen = len;
+      if (roundL) {
+        // a capsule: the rectangle grown by the half width at each end, its corners that round
+        hs.x += hs.y;
+        r = hs.y;
+      }
     }
     r = clamp(r, 0.0, min(hs.x, hs.y));
-    vec2 l = a_p.xy * 2.0 * (hs + 1.0);   // one pixel of margin for the antialiased edge
+    vec2 l = a_p.xy * 2.0 * (hs + 1.0 + 0.5 * sw);   // one pixel of margin for the antialiased edge (and half a stroke)
     px = c + ux * l.x + vec2(-ux.y, ux.x) * l.y;
     vec2 inner = hs - r;
     v_a = l - inner;
@@ -1152,20 +1377,36 @@ void main() {
     } else if (flow) {
       float fN = u_sparams[5].w > 0.0 ? u_sparams[5].w : 6.0;
       float ph = fract(u_sparams[5].z);
-      v_uv = vec2((0.5 + l.x / max(2.0 * hs.x, 1e-6)) * fN - ph, -ph);
-      v_fl = vec2(fN - ph, 2.0 * hs.x / fN);
+      v_uv = vec2((0.5 + l.x / max(blen, 1e-6)) * fN - ph, -ph);   // along the body (a round cap clamps)
+      v_fl = vec2(fN - ph, blen / fN);
       v_page = 16.0;
+    } else if (dash) {
+      v_uv = vec2(i_size.y, i_size.z > 0.0 ? i_size.z : i_size.y);   // on, off
+      v_fl = vec2(0.5 * blen + i_aux.z, 0.0);                          // from the centre to the pattern's start, less the phase
+      v_page = 17.0;
+    } else if (strk) {
+      v_fl = vec2(0.5 * sw, 0.0);
+      v_page = 18.0;
+    } else if (grad) {
+      vec2 f = i_size.yz;   // the focal point from the centre, in pixels; kept inside the disc
+      float fl = length(f);
+      if (fl > 0.98 * hs.x) { f *= 0.98 * hs.x / fl; fl = 0.98 * hs.x; }
+      v_uv = f;
+      // the inner alpha; the inner circle's radius (angle), kept inside the disc
+      v_fl = vec2(clamp(i_pos.z, 0.0, 1.0), clamp(i_angle, 0.0, 0.98 * (hs.x - fl)));
+      v_page = 19.0;
     }
   }
   vec3 rgb = i_color.rgb;
   if (u_smode < 2.5) {
     float cm = floor(i_meta.w / 64.0 + 0.01);
-    if (cm > 0.5 && cm < 1.5) rgb = mix(u_sparams[1].rgb, u_sparams[2].rgb, clamp(i_angle, 0.0, 1.0));
+    if (cm > 0.5 && cm < 1.5) rgb = mix(u_sparams[1].rgb, u_sparams[2].rgb, grad ? 0.0 : clamp(i_angle, 0.0, 1.0));
     else if (cm > 1.5 && cm < 2.5) rgb *= u_sparams[3].rgb;
   }
   v_c = vec4(rgb * u_sparams[0].rgb, i_color.a);
   if (gly) v_k = hd_ink(rgb) * u_sparams[0].rgb;
   else if (flow) v_k = u_sparams[0].rgb;
+  else if (grad) v_k = clamp(i_aux.xyz, 0.0, 1.0) * u_sparams[0].rgb;   // the inner colour, DIM applied
   v_fade = u_sparams[0].w;
   gl_Position = vec4(px.x / u_view.x * 2.0 - 1.0, 1.0 - px.y / u_view.y * 2.0, 0.0, 1.0);
 }
@@ -1209,10 +1450,37 @@ void hd_smain() {
   } else {
     vec2 q = max(v_a, v_b);
     float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - v_r;
+    if (v_page > 16.5 && v_page < 17.5) {
+      // DASH: the signed distance along the line to the nearest dash; a round-capped line's dashes
+      // are capsules of its half width (v_r)
+      vec2 l = 0.5 * (v_a - v_b);
+      float P = v_uv.x + v_uv.y;
+      float u = mod(l.x + v_fl.x, P);
+      float sd = min(max(-u, u - v_uv.x), P - u);
+      d = max(d, v_r > 0.0 ? length(vec2(max(sd, 0.0), l.y)) - v_r : sd);
+    } else if (v_page > 17.5 && v_page < 18.5) {
+      d = abs(d) - v_fl.x;   // STROKE: centred on the outline
+    }
     cov = clamp(0.5 - d, 0.0, 1.0);
-    if (v_page > 15.5) {
+    if (v_page > 15.5 && v_page < 16.5) {
       vec2 fl = hd_flow(clamp(v_uv.x, v_uv.y, v_fl.x), clamp(1.5 / max(v_fl.y, 0.001), 0.02, 0.25));
       gl_FragColor = vec4(mix(v_c.rgb, v_k, fl.x), v_c.a * cov * v_fade * fl.y);
+      return;
+    }
+    if (v_page > 18.5) {
+      // GRADIENT: t, 0 on the inner circle and 1 on the rim, from the circle through this pixel whose
+      // centre moves from the focal point to the disc's centre as its radius grows from the inner
+      // circle's to the disc's (in units of the radius, so mediump holds); colours mixed premultiplied
+      vec2 qf = (0.5 * (v_a - v_b) - v_uv) / v_r;
+      vec2 e = -v_uv / v_r;
+      float r0 = v_fl.y / v_r;
+      float dr = 1.0 - r0;
+      float a = dot(e, e) - dr * dr;
+      float b = dot(qf, e) + r0 * dr;
+      float t = clamp((b - sqrt(max(b * b - a * (dot(qf, qf) - r0 * r0), 0.0))) / a, 0.0, 1.0);
+      vec3 pc = mix(v_k * v_fl.x, v_c.rgb * v_c.a, t);
+      float pa = mix(v_fl.x, v_c.a, t);
+      gl_FragColor = vec4(pa > 0.0 ? pc / pa : vec3(0.0), pa * cov * v_fade);
       return;
     }
   }
@@ -1374,6 +1642,19 @@ function ribbonMesh(arc) {
   return { v, ix };
 }
 
+// A RIBBON's mesh (RIBBON at the top): `segs` body segments of a strip, a cross-section at each
+// t = i / segs and one beyond each end. x is the side (-1, +1), y the end (-1 beyond t = 0, +1
+// beyond t = 1, 0 on the body), z the place t; the vertex stage lays it out in pixels. segs 0 is
+// a LINE's: its two ends alone, 4 vertices and 2 triangles. An arc's (segs 16) is 38 and 36.
+function pixelRibbonMesh(segs) {
+  const v = [], ix = [], cs = [[0, -1]];
+  for (let i = 0; segs > 0 && i <= segs; i++) cs.push([i / segs, 0]);
+  cs.push([1, 1]);
+  for (const [t, e] of cs) v.push(-1, e, t, 0, 0, 1, 1, e, t, 0, 0, 1);
+  for (let i = 0; i + 1 < cs.length; i++) { const a = 2 * i; ix.push(a, a + 1, a + 3, a, a + 3, a + 2); }
+  return { v, ix };
+}
+
 function boxMesh() {
   const faces = [
     [[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 0, 1], [0, 1, 0]],
@@ -1396,6 +1677,110 @@ function boxMesh() {
     ix.push(k, k + 1, k + 2, k, k + 2, k + 3);
   }
   return { v, ix };
+}
+
+function polyMesh(faces) {
+  const v = [], ix = [];
+  for (const f of faces) {
+    let nx = 0, ny = 0, nz = 0;
+    for (let i = 0; i < f.length; i++) {
+      const a = f[i], b = f[(i + 1) % f.length];
+      nx += (a[1] - b[1]) * (a[2] + b[2]);
+      ny += (a[2] - b[2]) * (a[0] + b[0]);
+      nz += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    const l = Math.hypot(nx, ny, nz) || 1;
+    nx /= l; ny /= l; nz /= l;
+    const k = v.length / 6;
+    for (const p of f) v.push(p[0], p[1], p[2], nx, ny, nz);
+    for (let i = 1; i + 1 < f.length; i++) ix.push(k, k + i, k + i + 1);
+  }
+  return { v, ix };
+}
+
+function prismGableXMesh() {
+  const a = [-0.5, -0.5, 0], b = [0.5, -0.5, 0], c = [0.5, 0.5, 0], d = [-0.5, 0.5, 0];
+  const r0 = [-0.5, 0, 1], r1 = [0.5, 0, 1];
+  return polyMesh([
+    [a, d, c, b],
+    [a, b, r1, r0],
+    [c, d, r0, r1],
+    [d, a, r0],
+    [b, c, r1],
+  ]);
+}
+
+function prismGableYMesh() {
+  const a = [-0.5, -0.5, 0], b = [0.5, -0.5, 0], c = [0.5, 0.5, 0], d = [-0.5, 0.5, 0];
+  const r0 = [0, -0.5, 1], r1 = [0, 0.5, 1];
+  return polyMesh([
+    [a, d, c, b],
+    [b, c, r1, r0],
+    [d, a, r0, r1],
+    [a, b, r0],
+    [c, d, r1],
+  ]);
+}
+
+function prismHippedMesh() {
+  const a = [-0.5, -0.5, 0], b = [0.5, -0.5, 0], c = [0.5, 0.5, 0], d = [-0.5, 0.5, 0];
+  const r0 = [-0.28, 0, 1], r1 = [0.28, 0, 1];
+  return polyMesh([
+    [a, d, c, b],
+    [a, b, r1, r0],
+    [c, d, r0, r1],
+    [b, c, r1],
+    [d, a, r0],
+  ]);
+}
+
+function prismShedMesh() {
+  const a = [-0.5, -0.5, 0], b = [0.5, -0.5, 0], c = [0.5, 0.5, 0], d = [-0.5, 0.5, 0];
+  const e = [-0.5, -0.5, 0.15], f = [0.5, -0.5, 0.15], g = [0.5, 0.5, 1], h = [-0.5, 0.5, 1];
+  return polyMesh([
+    [a, d, c, b],
+    [e, f, g, h],
+    [a, b, f, e],
+    [c, d, h, g],
+    [b, c, g, f],
+    [d, a, e, h],
+  ]);
+}
+
+function prismPyramidMesh() {
+  const a = [-0.5, -0.5, 0], b = [0.5, -0.5, 0], c = [0.5, 0.5, 0], d = [-0.5, 0.5, 0];
+  const p = [0, 0, 1];
+  return polyMesh([
+    [a, d, c, b],
+    [a, b, p],
+    [b, c, p],
+    [c, d, p],
+    [d, a, p],
+  ]);
+}
+
+function prismCourtyardMesh() {
+  const r = 0.32, h = 0.3;
+  const a0 = [-0.5, -0.5, 0], b0 = [0.5, -0.5, 0], c0 = [0.5, 0.5, 0], d0 = [-0.5, 0.5, 0];
+  const a1 = [-0.5, -0.5, 1], b1 = [0.5, -0.5, 1], c1 = [0.5, 0.5, 1], d1 = [-0.5, 0.5, 1];
+  const i0 = [-r, -r, h], j0 = [r, -r, h], k0 = [r, r, h], l0 = [-r, r, h];
+  const i1 = [-r, -r, 1], j1 = [r, -r, 1], k1 = [r, r, 1], l1 = [-r, r, 1];
+  return polyMesh([
+    [a0, d0, c0, b0],
+    [a0, b0, b1, a1],
+    [b0, c0, c1, b1],
+    [c0, d0, d1, c1],
+    [d0, a0, a1, d1],
+    [a1, b1, j1, i1],
+    [b1, c1, k1, j1],
+    [c1, d1, l1, k1],
+    [d1, a1, i1, l1],
+    [i1, j1, j0, i0],
+    [j1, k1, k0, j0],
+    [k1, l1, l0, k0],
+    [l1, i1, i0, l0],
+    [i0, j0, k0, l0],
+  ]);
 }
 
 function quadMesh() {
@@ -1423,10 +1808,12 @@ function discMesh(sides) {
 // ---- slots: how a kind is drawn. Index = kind; 11 and 12 are the coarse sphere and rod. ----
 // mode: [vertex mode (0 sphere, 1 tube, 2 scaled-and-turned, 3 bent tube), radius scale or uniform-scale switch]; shade: [lit, specular, rim]; cull.
 // The vertex stage's kind code: 1 quad, 2 patch, 3 line or arc, 4 disc, 5 box or prism, 6 glyph, 0 the rest.
-// Slot 15 is the TRIANGLE (kind 13; vertex mode 4).
-const KIND_CODE = [0, 1, 3, 3, 4, 5, 5, 0, 0, 2, 6, 0, 0, 3, 3, 0];
-const SLOT_COARSE_SPHERE = 11, SLOT_COARSE_ROD = 12, SLOT_FLAT_LINE = 13, SLOT_FLAT_ARC = 14, SLOT_TRIANGLE = 15, N_SLOT = 16;
-const SCREEN_ID = 16;   // the id of every screen slot, for a resident batch's vertex arrays (after the world slots' 0..15)
+// Slot 15 is the TRIANGLE (kind 13; vertex mode 4). Slots 16..21 are PRISM top variants 1..6 (top 0 is KIND.PRISM);
+// 22 and 23 the RIBBON line and arc (modes 5 and 6).
+const KIND_CODE = [0, 1, 3, 3, 4, 5, 5, 0, 0, 2, 6, 0, 0, 3, 3, 0, 5, 5, 5, 5, 5, 5, 3, 3];
+const SLOT_COARSE_SPHERE = 11, SLOT_COARSE_ROD = 12, SLOT_FLAT_LINE = 13, SLOT_FLAT_ARC = 14, SLOT_TRIANGLE = 15, SLOT_PRISM_BASE = 16, N_SLOT = 24;
+const SLOT_RIBBON_LINE = 22, SLOT_RIBBON_ARC = 23;
+const SCREEN_ID = 24;   // the id of every screen slot, for a resident batch's vertex arrays (after the world slots' 0..23)
 const N_KIND = 14;      // instance buffers by kind, 1..13
 
 function compile(gl, type, src) {
@@ -1598,9 +1985,20 @@ export function createDrawer(gl, options) {
   const mArc = mesh(arcCapsuleMesh(8, 3, 16));
   const mArcRibbon = mesh(arcRibbonMesh(10, 16));
   const mBox = mesh(boxMesh());
+  const mPrisms = [
+    mBox,
+    mesh(prismGableXMesh()),
+    mesh(prismGableYMesh()),
+    mesh(prismHippedMesh()),
+    mesh(prismShedMesh()),
+    mesh(prismPyramidMesh()),
+    mesh(prismCourtyardMesh()),
+  ];
   const mQuad = mesh(quadMesh());
   const mDisc = mesh(discMesh(24));
   const mTri = mesh(triMesh());
+  const mRibLine = mesh(pixelRibbonMesh(0));
+  const mRibArc = mesh(pixelRibbonMesh(16));
 
   // slot -> { mesh, kind (whose instance buffer), mode x, mode y, lit, spec, rim, cull, vao }
   const slots = new Array(N_SLOT).fill(null);
@@ -1622,6 +2020,18 @@ export function createDrawer(gl, options) {
   slot(SLOT_FLAT_LINE, KIND.LINE, mRibbon, 1, 0.5, 0, 0, 0, false);
   slot(SLOT_FLAT_ARC, KIND.ARC, mArcRibbon, 3, 0.5, 0, 0, 0, false);
   slot(SLOT_TRIANGLE, KIND.TRIANGLE, mTri, 4, 0, 0, 0, 0, false);
+  slot(SLOT_RIBBON_LINE, KIND.LINE, mRibLine, 5, 0.5, 0, 0, 0, false);
+  slot(SLOT_RIBBON_ARC, KIND.ARC, mRibArc, 6, 0.5, 0, 0, 0, false);
+  for (let t = 1; t <= 6; t++) slot(SLOT_PRISM_BASE + t - 1, KIND.PRISM, mPrisms[t], 2, 0, 1, 0.05, 0, true);
+  const PRISM_SLOTS = [
+    slots[KIND.PRISM],
+    slots[SLOT_PRISM_BASE],
+    slots[SLOT_PRISM_BASE + 1],
+    slots[SLOT_PRISM_BASE + 2],
+    slots[SLOT_PRISM_BASE + 3],
+    slots[SLOT_PRISM_BASE + 4],
+    slots[SLOT_PRISM_BASE + 5],
+  ];
 
   // Screen slots, by kind: vertex mode (0 rectangle, 1 circle, 2 line, 3 run).
   const sslots = new Array(13).fill(null);
@@ -1683,7 +2093,35 @@ export function createDrawer(gl, options) {
   // Scratch, allocated once.
   const light = new Float32Array(3);
   const lvp = new Float32Array(16);
-  let wAt = new Int32Array(64);   // per batch: where its records were uploaded this draw(), or -1
+  let wAt = new Int32Array(64);   // per batch: where its records were uploaded this draw(), -2 resident, -3 split resident, -1 not drawn
+  let wSlot = new Array(64).fill(null);
+  let wSlices = new Array(64).fill(null);
+  let wBuf = new Array(64).fill(null);
+  let prismScratch = new Uint8Array(0);
+  const prismTop = (v) => { const t = v & 7; return t < 7 ? t : 0; };
+  const bytesOf = (b) => b instanceof Uint8Array ? b : new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+  const ensurePrismScratch = (len) => {
+    if (prismScratch.byteLength < len) prismScratch = new Uint8Array(len);
+    return prismScratch;
+  };
+  const packPrismBuckets = (src, firstByte, count, out, outOff, slices) => {
+    const counts = [0, 0, 0, 0, 0, 0, 0];
+    for (let j = 0; j < count; j++) counts[prismTop(src[firstByte + j * INSTANCE_BYTES + 51])]++;
+    const offs = new Int32Array(7);
+    let curOff = outOff;
+    for (let t = 0; t < 7; t++) {
+      if (counts[t] === 0) continue;
+      offs[t] = curOff;
+      slices.push({ slot: PRISM_SLOTS[t], top: t, off: curOff, count: counts[t] });
+      curOff += counts[t] * INSTANCE_BYTES;
+    }
+    for (let j = 0; j < count; j++) {
+      const o = firstByte + j * INSTANCE_BYTES;
+      const t = prismTop(src[o + 51]);
+      out.set(src.subarray(o, o + INSTANCE_BYTES), offs[t]);
+      offs[t] += INSTANCE_BYTES;
+    }
+  };
   const inv = new Float64Array(16);
   const st = { drawCalls: 0, instances: 0, bytesUploaded: 0, paramUploads: 0, missingImages: 0, residentBuffers: 0, residentBytes: 0 };
   let dead = false;
@@ -1727,6 +2165,10 @@ export function createDrawer(gl, options) {
     if (b.screen === true) return sslots[k] || null;
     if (k === KIND.TRIANGLE) return slots[SLOT_TRIANGLE];
     if (k > 10) return null;
+    if (b.ribbon === true) {
+      if (k === KIND.LINE) return slots[SLOT_RIBBON_LINE];
+      if (k === KIND.ARC) return slots[SLOT_RIBBON_ARC];
+    }
     if (flat) {
       if (k === KIND.LINE) return slots[SLOT_FLAT_LINE];
       if (k === KIND.ARC) return slots[SLOT_FLAT_ARC];
@@ -1831,17 +2273,19 @@ export function createDrawer(gl, options) {
     if (l) set3(P.uGl, P.cGl, l[0], l[1], 1); else set3(P.uGl, P.cGl, 0, 0, 0);
   }
 
-  // Upload one `bytes` batch at its kind's cursor; its offset in that kind's buffer.
-  function upload(b, k, len) {
+  // Upload bytes at `k`'s cursor; its offset in that kind's buffer.
+  function uploadBytes(bytes, k, len) {
     const at = cursor[k];
     cursor[k] = at + len;
     gl.bindBuffer(gl.ARRAY_BUFFER, instBuf[k]);
-    const bytes = b.bytes;
     if (bytes.byteLength === len) gl.bufferSubData(gl.ARRAY_BUFFER, at, bytes);
     else if (isGL2) gl.bufferSubData(gl.ARRAY_BUFFER, at, bytes, 0, len);
     else gl.bufferSubData(gl.ARRAY_BUFFER, at, bytes.subarray(0, len)); // the one view made; pass exact-length bytes to avoid it
     st.bytesUploaded += len;
     return at;
+  }
+  function upload(b, k, len) {
+    return uploadBytes(b.bytes, k, len);
   }
   // Point the instanced attributes at records `at` bytes into `buf`.
   function pointers(buf, at) {
@@ -1855,10 +2299,11 @@ export function createDrawer(gl, options) {
   }
 
   // ---- resident buffers (RESIDENT BUFFERS at the top) ----
-  // handles[h]: { buf, cap (bytes allocated), size (bytes of records now), vaos: Map(first * 32 + slot id -> vertex array) }
+  // handles[h]: { buf, cap (bytes allocated), size (bytes of records now), vaos: Map(first * 32 + slot id -> vertex array), prismTop, prismTops, prismRaw, prismCache }
   const handles = [null];
   const freeHandles = [];
   const VAO_CAP = 256;
+  const PRISM_CACHE_CAP = 256;
   function handleOf(h, what) {
     const r = typeof h === 'number' ? handles[h] : undefined;
     if (!r) throw new Error('holon-draw: ' + what + ': no resident buffer with handle ' + h);
@@ -1869,15 +2314,78 @@ export function createDrawer(gl, options) {
       throw new Error('holon-draw: ' + what + ' takes whole 52-byte records (an ArrayBufferView whose byteLength is a multiple of 52)');
     }
   }
+  function scanPrism(r, bytes) {
+    const ub = bytesOf(bytes);
+    const n = ub.byteLength / INSTANCE_BYTES;
+    let firstTop = -1, mixed = false;
+    for (let j = 0; j < n; j++) {
+      const o = j * INSTANCE_BYTES;
+      const k = ub[o + 48];
+      if (k === KIND.PRISM || k === 0) {
+        const t = prismTop(ub[o + 51]);
+        if (firstTop < 0) firstTop = t;
+        else if (t !== firstTop) { mixed = true; break; }
+      }
+    }
+    if (!mixed) {
+      r.prismTop = firstTop > 0 ? firstTop : 0;
+      r.prismTops = null;
+      r.prismRaw = null;
+    } else {
+      const tops = new Uint8Array(n);
+      for (let j = 0; j < n; j++) tops[j] = prismTop(ub[j * INSTANCE_BYTES + 51]);
+      r.prismTop = -1;
+      r.prismTops = tops;
+      r.prismRaw = ub.slice();
+    }
+  }
+  function clearPrismCache(r) {
+    if (!r.prismCache) return;
+    for (const e of r.prismCache.values()) {
+      if (e.vaos) for (const v of e.vaos) if (v) deleteVAO(v);
+      if (e.buf) gl.deleteBuffer(e.buf);
+    }
+    r.prismCache.clear();
+  }
+  function residentPrismPlan(r, first, c, transientPrism) {
+    if (!r.prismCache) r.prismCache = new Map();
+    const key = first + ':' + c;
+    let e = r.prismCache.get(key);
+    if (e) return e;
+    const t0 = r.prismTops[first];
+    let mixed = false;
+    for (let j = 1; j < c; j++) {
+      if (r.prismTops[first + j] !== t0) { mixed = true; break; }
+    }
+    if (!mixed) {
+      e = { slot: PRISM_SLOTS[t0] };
+    } else {
+      const packed = new Uint8Array(c * INSTANCE_BYTES);
+      const slices = [];
+      packPrismBuckets(r.prismRaw, first * INSTANCE_BYTES, c, packed, 0, slices);
+      const buf = gl.createBuffer();
+      const prev = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, packed, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, prev);
+      e = { buf, slices, vaos: hasVAO ? new Array(7).fill(null) : null };
+      if (r.prismCache.size < PRISM_CACHE_CAP) r.prismCache.set(key, e);
+      else transientPrism.push(e);
+      return e;
+    }
+    if (r.prismCache.size < PRISM_CACHE_CAP) r.prismCache.set(key, e);
+    return e;
+  }
   /** Upload records once; returns their handle (see RESIDENT BUFFERS at the top). */
   function resident(bytes) {
     if (dead) throw new Error('holon-draw: resident() after destroy()');
     recordBytes(bytes, 'resident()');
     const prev = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
-    const r = { buf: gl.createBuffer(), cap: bytes.byteLength, size: bytes.byteLength, vaos: hasVAO ? new Map() : null };
+    const r = { buf: gl.createBuffer(), cap: bytes.byteLength, size: bytes.byteLength, vaos: hasVAO ? new Map() : null, prismTop: 0, prismTops: null, prismRaw: null, prismCache: null };
     gl.bindBuffer(gl.ARRAY_BUFFER, r.buf);
     gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, prev);
+    scanPrism(r, bytes);
     const h = freeHandles.length ? freeHandles.pop() : handles.length;
     handles[h] = r;
     st.residentBuffers++;
@@ -1889,6 +2397,7 @@ export function createDrawer(gl, options) {
     if (dead) throw new Error('holon-draw: update() after destroy()');
     const r = handleOf(h, 'update()');
     recordBytes(bytes, 'update()');
+    clearPrismCache(r);
     const prev = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
     gl.bindBuffer(gl.ARRAY_BUFFER, r.buf);
     if (bytes.byteLength <= r.cap) {
@@ -1901,10 +2410,12 @@ export function createDrawer(gl, options) {
     }
     r.size = bytes.byteLength;
     gl.bindBuffer(gl.ARRAY_BUFFER, prev);
+    scanPrism(r, bytes);
   }
   /** Free a handle's buffer (and its vertex arrays); the number may be handed out again. */
   function release(h) {
     const r = handleOf(h, 'release()');
+    clearPrismCache(r);
     if (r.vaos) { for (const v of r.vaos.values()) deleteVAO(v); r.vaos.clear(); }
     gl.deleteBuffer(r.buf);
     handles[h] = null;
@@ -1945,6 +2456,22 @@ export function createDrawer(gl, options) {
       bound = vao;
     }
     pointers(r.buf, first * INSTANCE_BYTES);
+  }
+  function attachPrismSlice(entry, sl) {
+    st.drawCalls++;
+    st.instances += sl.count;
+    if (!hasVAO) { pointers(entry.buf, sl.off); return; }
+    let v = entry.vaos[sl.top];
+    if (v !== null) {
+      if (bound !== v) { bindVAO(v); bound = v; }
+      return;
+    }
+    v = createVAO();
+    entry.vaos[sl.top] = v;
+    bindVAO(v);
+    bound = v;
+    meshAttribs(sl.slot.mesh);
+    pointers(entry.buf, sl.off);
   }
 
   // The per-batch fields of BATCH MATRIX and BLEND (at the top): what draw() refuses.
@@ -2019,6 +2546,7 @@ export function createDrawer(gl, options) {
    *   `vp` and `pixelsPerUnit`, optional on a world batch: its own (BATCH MATRIX at the top);
    *   `blend`, optional on any batch: 'alpha' (default), 'add' or 'multiply' (BLEND at the top).
    *   `globe`, optional on a world batch: { sun, centre?, day?, rgb?, alpha?, lambert?, limb? } (GLOBE at the top).
+   *   `ribbon: true`, optional on a world batch of lines or arcs: camera-facing, a width in pixels (RIBBON at the top).
    * @param {Float32Array|null} vp column-major, 16 (world batches without their own; null if every one has its own)
    * @param {{light?:ArrayLike<number>, ambient?:number, flatLit?:boolean, viewport?:ArrayLike<number>, pixelsPerUnit?:number, depthTest?:boolean, flatLines?:boolean, shadow?:{center:ArrayLike<number>, radius:number, size?:number, strength?:number, bias?:number}}} [opts]
    *   A world batch may also carry `castShadow: false`.
@@ -2085,13 +2613,69 @@ export function createDrawer(gl, options) {
     let culling = true;
 
     // Pass 2: the world batches, in the order given (uploaded once, read by the shadow pass
-    // too). wAt[i]: where batch i was uploaded; -2 resident (nothing to upload); -1 not drawn.
+    // too). wAt[i]: where batch i was uploaded; -2 resident; -3 split resident; -1 not drawn.
+    const transientPrism = [];
     if (nWorld > 0) {
-      if (wAt.length < nb) wAt = new Int32Array(Math.max(nb, 2 * wAt.length));
+      if (wAt.length < nb) {
+        const cap = Math.max(nb, 2 * wAt.length);
+        wAt = new Int32Array(cap);
+        wSlot = new Array(cap).fill(null);
+        wSlices = new Array(cap).fill(null);
+        wBuf = new Array(cap).fill(null);
+      }
       for (let i = 0; i < nb; i++) {
         const b = batches[i], c = b.count | 0;
         const s = c > 0 && b.screen !== true ? slotOf(b) : null;
-        wAt[i] = !s ? -1 : b.handle !== undefined ? -2 : upload(b, s.kind, c * INSTANCE_BYTES);
+        if (!s) { wAt[i] = -1; continue; }
+        if (s.kind !== KIND.PRISM) {
+          wSlot[i] = s;
+          wSlices[i] = null;
+          wBuf[i] = null;
+          wAt[i] = b.handle !== undefined ? -2 : upload(b, s.kind, c * INSTANCE_BYTES);
+        } else if (b.handle !== undefined) {
+          const r = handles[b.handle], first = b.first | 0;
+          if (r.prismTop >= 0) {
+            wSlot[i] = PRISM_SLOTS[r.prismTop];
+            wSlices[i] = null;
+            wBuf[i] = null;
+            wAt[i] = -2;
+          } else {
+            const plan = residentPrismPlan(r, first, c, transientPrism);
+            if (plan.slot) {
+              wSlot[i] = plan.slot;
+              wSlices[i] = null;
+              wBuf[i] = null;
+              wAt[i] = -2;
+            } else {
+              wSlot[i] = plan.slices[0].slot;
+              wSlices[i] = plan.slices;
+              wBuf[i] = plan;
+              wAt[i] = -3;
+            }
+          }
+        } else {
+          const ub = bytesOf(b.bytes);
+          const t0 = prismTop(ub[51]);
+          let mixed = false;
+          for (let j = 1; j < c; j++) {
+            if (prismTop(ub[j * INSTANCE_BYTES + 51]) !== t0) { mixed = true; break; }
+          }
+          if (!mixed) {
+            wSlot[i] = PRISM_SLOTS[t0];
+            wSlices[i] = null;
+            wBuf[i] = null;
+            wAt[i] = upload(b, KIND.PRISM, c * INSTANCE_BYTES);
+          } else {
+            const slices = [];
+            const len = c * INSTANCE_BYTES;
+            const sc = ensurePrismScratch(len);
+            packPrismBuckets(ub, 0, c, sc, 0, slices);
+            wAt[i] = uploadBytes(sc, KIND.PRISM, len);
+            wSlot[i] = slices[0].slot;
+            wSlices[i] = slices;
+            wBuf[i] = null;
+          }
+        }
       }
       let lx = 0.35, ly = -0.5, lz = 0.8;
       const L = opts && opts.light;
@@ -2135,24 +2719,33 @@ export function createDrawer(gl, options) {
         let zcur = null;
         for (let i = 0; i < nb; i++) {
           if (wAt[i] === -1) continue;
-          const b = batches[i];
+          const b = batches[i], c = b.count | 0;
           if (b.castShadow === false || b.blend === 'add' || b.blend === 'multiply') continue;
-          const s = slotOf(b);
-          if (!(s.lit || ((s.kind === KIND.LINE || s.kind === KIND.ARC) && !flat))) continue;
-          if (s !== zcur) {
-            zcur = s;
-            if (!hasVAO) meshAttribs(s.mesh);
-            set2(Z.uMode, Z.cMode, s.mx, s.my);
-            if (s.cull !== culling) {
-              culling = s.cull;
-              if (culling) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
-            }
-          }
-          set3(Z.uPix, Z.cPix, 0.5 * size, b.pixelsPerUnit > 0 ? +b.pixelsPerUnit : ppu, s.kc);
-          attach(b, s, wAt[i], s.vao, b.count | 0);
+          const s0 = wSlot[i];
+          if (!(s0.lit || ((s0.kind === KIND.LINE || s0.kind === KIND.ARC) && !flat && s0.mx < 4.5))) continue;   // a ribbon casts none
           settings(Z.uParams, Z.last, b.params, Z);
           setOffset(Z.uOffset, Z.cOff, b.offset);
-          drawInstanced(s.mesh.n, b.count | 0);
+          const bppu = b.pixelsPerUnit > 0 ? +b.pixelsPerUnit : ppu;
+          const slices = wSlices[i], resEntry = wBuf[i];
+          const nSub = slices ? slices.length : 1;
+          for (let k = 0; k < nSub; k++) {
+            const sl = slices ? slices[k] : null;
+            const s = sl ? sl.slot : s0;
+            const cnt = sl ? sl.count : c;
+            if (s !== zcur) {
+              zcur = s;
+              if (!hasVAO) meshAttribs(s.mesh);
+              set2(Z.uMode, Z.cMode, s.mx, s.my);
+              if (s.cull !== culling) {
+                culling = s.cull;
+                if (culling) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
+              }
+            }
+            set3(Z.uPix, Z.cPix, 0.5 * size, bppu, s.kc);
+            if (resEntry) attachPrismSlice(resEntry, sl);
+            else attach(b, s, sl ? wAt[i] + sl.off : wAt[i], s.vao, cnt);
+            drawInstanced(s.mesh.n, cnt);
+          }
         }
         gl.cullFace(gl.BACK);
         gl.enable(gl.BLEND);
@@ -2186,29 +2779,38 @@ export function createDrawer(gl, options) {
       for (let i = 0; i < nb; i++) {
         if (wAt[i] === -1) continue;
         const b = batches[i], c = b.count | 0;
-        const s = slotOf(b);
+        const s0 = wSlot[i];
         const sh = b.shade;
         const m = b.vp || vp;
         if (m !== curM) { curM = m; setVP(W, m); }
-        set4(W.uShade, W.cShade, s.lit || flatLit ? 1 : 0, ambient, sh ? +sh[0] : s.spec, sh ? +sh[1] : s.rim);
-        set3(W.uPix, W.cPix, halfH, b.pixelsPerUnit > 0 ? +b.pixelsPerUnit : ppu, s.kc);
-        if (s !== cur) {
-          cur = s;
-          if (!hasVAO) meshAttribs(s.mesh);
-          set2(W.uMode, W.cMode, s.mx, s.my);
-          if (s.cull !== culling) {
-            culling = s.cull;
-            if (culling) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
-          }
-        }
         const bm = blendOf(b);
         blendFor(bm);
         setMul(W.uBlendM, W.cBlendM, bm === 2);
         if (!shadowsOn) setGlobe(W, b.globe);
-        attach(b, s, wAt[i], s.vao, c);
         settings(W.uParams, W.last, b.params, W);
         setOffset(W.uOffset, W.cOff, b.offset);
-        drawInstanced(s.mesh.n, c);
+        const bppu = b.pixelsPerUnit > 0 ? +b.pixelsPerUnit : ppu;
+        const slices = wSlices[i], resEntry = wBuf[i];
+        const nSub = slices ? slices.length : 1;
+        for (let k = 0; k < nSub; k++) {
+          const sl = slices ? slices[k] : null;
+          const s = sl ? sl.slot : s0;
+          const cnt = sl ? sl.count : c;
+          set4(W.uShade, W.cShade, s.lit || flatLit ? 1 : 0, ambient, sh ? +sh[0] : s.spec, sh ? +sh[1] : s.rim);
+          set3(W.uPix, W.cPix, halfH, bppu, s.kc);
+          if (s !== cur) {
+            cur = s;
+            if (!hasVAO) meshAttribs(s.mesh);
+            set2(W.uMode, W.cMode, s.mx, s.my);
+            if (s.cull !== culling) {
+              culling = s.cull;
+              if (culling) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
+            }
+          }
+          if (resEntry) attachPrismSlice(resEntry, sl);
+          else attach(b, s, sl ? wAt[i] + sl.off : wAt[i], s.vao, cnt);
+          drawInstanced(s.mesh.n, cnt);
+        }
       }
     }
 
@@ -2284,6 +2886,10 @@ export function createDrawer(gl, options) {
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     if (!culling) gl.enable(gl.CULL_FACE);
+    for (const e of transientPrism) {
+      if (e.vaos) for (const v of e.vaos) if (v) deleteVAO(v);
+      if (e.buf) gl.deleteBuffer(e.buf);
+    }
   }
 
   /**

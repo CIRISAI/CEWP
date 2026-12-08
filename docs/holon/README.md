@@ -8,10 +8,10 @@ twin's JS builder (`tlBuildLeaf`), float for float; the JS builder stays, as the
 
 | | |
 |---|---|
-| source | CIRISHolon commit `fb3a3df`, `engine/crates/holon-draw` (resident buffers) |
+| source | CIRISHolon commit `6ea2d8f` (main), `engine/crates/holon-draw`. The wasm built there is byte-identical to the one built at `fb3a3df` (resident buffers): the leaf builder and its exports have not changed since |
 | build | `sh engine/crates/holon-draw/build-web.sh <outdir>` (release, LTO, one codegen unit, `panic=abort`, stripped) |
 | `holon_draw.wasm` | 83,912 bytes, sha256 `2d69cf58441092044683ad32580dec2bdd1cc530e52999159e9ddce0cb400e47` |
-| `draw.js` | the crate's `web/draw.js` at CIRISHolon `2972b29` (on main; it was `7b698c4` on the branch before a rebase, the same bytes: kind 13 TRIANGLE, GLOBE, BLEND 'multiply', and the eye's CORRECTION), copied unchanged; sha256 `dd0aa36334b0d8488d822022eda984097ba137c576c4b98c423c164e1edde93f`. CORRECTION 2026-11-23: until this commit the row said `fb3a3df` (sha256 `c24e92ed...`), but the file here was already `f206a4f`'s (sha256 `f2bc0c7e...`), copied in for the matrix per batch; the row was not updated then |
+| `draw.js` | the crate's `web/draw.js` at CIRISHolon `6ea2d8f` (main), copied unchanged; 151,308 bytes, sha256 `9a8d211c0d6044811fc54a222c75d645f20d595b30fe686a78aa7dc1cabe1f51`. Since `2972b29` it gained RIBBON lines and arcs (camera-facing, a width in pixels), screen shapes (round caps, a static dash, a stroked disc or rectangle, a radial gradient) and the PRISM roof tops (`variant & 0x07`); `createDrawer` and the drawer it returns (`draw`, `resident`, `update`, `release`, ...) are unchanged, and no record the page writes uses the new kinds or bits. Before: `2972b29`, sha256 `dd0aa36334b0d8488d822022eda984097ba137c576c4b98c423c164e1edde93f`. CORRECTION 2026-11-23: until that commit the row said `fb3a3df` (sha256 `c24e92ed...`), but the file here was already `f206a4f`'s (sha256 `f2bc0c7e...`), copied in for the matrix per batch; the row was not updated then |
 
 Exports used: `hd_in(which, len)` (input buffers: 0 roads, 1 buildings, 2 meta, 3 street ends, 4 roof tones,
 5 the style), `hd_style()`, `hd_style_len()` (97), `hd_build_leaf(id, ox, oy, sx, pph, road r, g, b, has_tones)` and
