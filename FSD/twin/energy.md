@@ -942,7 +942,7 @@ US 2022-24 only.
 | wake-ups per device-hour: rounds + Pull cycles | `seat_hooks::device_counters(Phone, unclaimed)` | 126.75 = 120 + 6.75 |
 | sync bytes per device-hour each way; seat reads | same | 76,049; 86.4 |
 | acts signed / copies received per person-hour; content wake-ups per phone-hour | `people_hooks::energy`, Poisson, 2,000-person stand-in, 1 day | 7.51 / 158.9; 93.2 |
-| relayed share of pairs: fixed / phone Wi-Fi / phone cellular; NAT mappings held per phone | `reach::hooks::energy_counters` | 0.254 / 0.213 / 0.517; 0.77 |
+| relayed share of pairs: fixed / phone Wi-Fi / phone cellular; NAT mappings held per phone | `reach::hooks::energy_counters` | 0.112 / 0.101 / 0.191; 1.39 (per-pairing punch rates, 2026-12-08; were 0.254 / 0.213 / 0.517; 0.77, and the result tables below still use those) |
 | ASes, IXPs, long-haul km (read, not priced) | `netgraph` stand-in | same-metro 3.00, 0.35, 0; peer 3.94, 0.17, 9,781; to DC 2.83, 0.72, 1,711 |
 | call MB per participant-hour: own / forwarded / rx (fixed; Wi-Fi; cellular); chunk sig ops | `media::energy_by_class(scenario_call4)` | 1,687 / 1,880 / 2,093; 1,261 / 786 / 2,212; 1,236 / 0 / 2,290; ~5.4 M to 5.9 M |
 

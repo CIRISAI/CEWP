@@ -13,9 +13,10 @@ Review item answered: REVIEW.md section 3 item 2, "Model actual residential NAT 
 | `reach_home_share` | 0.40 | FRONTIER | a household router is `Public` or `Punchable` with this share, else `Hard` |
 | `public_listener_share` | 0.30 | MODEL | of those, `Public` (12 % of routers); the rest `Punchable` (28 %) |
 | `cellular_punchable_share` | 0.15 | FRONTIER | a phone on cellular is punchable, drawn per network move; never public |
-| `punch_success_share` | 0.90 | FRONTIER | a punch between two punchable ends works, drawn once per pair and network epoch |
+| `punch_success_eim_pair` (was `punch_success_share` 0.90 FRONTIER) | 1.0 | SOURCED (MEASURED, section 2.3) | a punch between two punchable (EIM) ends works, drawn once per pair and network epoch |
 
-The review's four numbers are right. Two things it does not say:
+The review's four numbers were right when it was written; the fourth is now the measured rate of
+section 2.3 (2026-12-08), and the joint model keys it per pairing. Two things it does not say:
 
 - Every draw is independent: each dwelling draws its own router from its own stream, each
   cellular attachment draws on its own, so two neighbours on one ISP or two phones on one carrier
@@ -61,14 +62,24 @@ and probability. Order and derivation:
 | LAN | same household network | 1 | micro `unpunched_direct` (AutoInterface) |
 | public listener | either end has a forwarded IPv4 port and is not client-only | 1 | edge `NodeMode::binds_listener` (`src/edge.rs`); one hop: `link_is_forwarded` (`src/transport/reticulum.rs:534`) |
 | port mapped | counterfactual only (`port_mapping_client` = 1) | 1 | no UPnP/PCP/NAT-PMP client in edge `src/transport` at 8e46165 or leviculum `src` at v0.34.0+ciris.3 (git grep: none) |
-| IPv6 punch | both ends global IPv6 behind open or stateful firewalls | `punch_success_share` | leviculum `bind_session_socket` (dual-stack), `host_candidates`, `same_nat_alternates` (global v6 always a candidate) |
-| hole punch | both composed NATs map endpoint-independently | `punch_success_share` | leviculum `direct_link::punch`: punches the reflexive address learned from one facilitator over the same socket; edge `DirectLinksConfig::leviculum_settings` (`ProbeProtocol::Rnsp`) |
-| peer-reflexive punch | one end EIM with EIF or ADF filtering, the other not EIM | `punch_success_share` | leviculum `punch`: a punch heard from an unadvertised address is acked and punched (`PEER_REFLEXIVE_MAX`); two-sided check: an address must be acked and heard |
+| IPv6 punch | both ends global IPv6 behind open or stateful firewalls | `ipv6_punch_success` (1.0) | leviculum `bind_session_socket` (dual-stack), `host_candidates`, `same_nat_alternates` (global v6 always a candidate) |
+| hole punch | both composed NATs map endpoint-independently | `punch_success_no_random_edm` (1.0) | leviculum `direct_link::punch`: punches the reflexive address learned from one facilitator over the same socket; edge `DirectLinksConfig::leviculum_settings` (`ProbeProtocol::Rnsp`) |
+| peer-reflexive punch | one end EIM with EIF or ADF filtering, the other not EIM | `punch_success_no_random_edm` (1.0) | leviculum `punch`: a punch heard from an unadvertised address is acked and punched (`PEER_REFLEXIVE_MAX`); two-sided check: an address must be acked and heard |
+| port prediction | none of the above, and neither end a random-allocation EDM (the non-EIM end or ends allocate sequentially or preserve ports) | `punch_success_no_random_edm` (1.0) | leviculum docs/direct_link/STRATEGY.md row R6 (`predict_ports`, step at most 64) |
+| birthday spray | none of the above, exactly one end a random-allocation EDM | `punch_success_one_random_edm` (0.999, MODEL) | STRATEGY.md row R7, caps D8: 256 sockets x 1,750 knocks |
+| (both random) | both ends random-allocation EDM | `punch_success_both_random_edm` (0): relayed | STRATEGY.md R8; edge relays the pair (CIRISEdge#1024) |
 | relay | anything else | 0 | |
 
 Further derived rules:
-- **Two non-EIM ends never punch.** Neither learns an address the other sends from, and
-  leviculum does no port prediction (it punches advertised and peer-reflexive addresses only).
+- **Two non-EIM ends punch by allocation.** Neither learns an address the other sends from, so
+  leviculum predicts a sequential end's next port or, with exactly one random end, sprays it.
+  Until 2026-12-08 the twin had "two non-EIM ends never punch" (leviculum then punched advertised
+  and peer-reflexive addresses only); `port_prediction` = 0 restores that rule.
+- **The rate is keyed on allocation, not filtering** (the 2026-12-08 ruling). Leviculum's own
+  pair table (`docs/direct_link/natcracker.md`, 45 pairs of 9 classes) is finer: it gives no
+  path for EDM-seq/APDF x EDM-seq/APDF, for EDM-seq x EDM-random unless the random end filters
+  EIF, and "low" for EDM-seq/ADF x EDM-seq/ADF, and a plain path for EDM-random x EDM-random when
+  one end is EIF. Against that table this rule is optimistic for EDM x EDM pairs (section 4).
 - **Two ends behind one CGN** need the CGN to hairpin for an IPv4 punch.
 - **No facilitator, or not room peers: no punch.** Edge `DirectLinksConfig::proposes`
   (proposing needs a facilitator) and `accepts_direct` (`DirectAccept::RoomPeers`).
@@ -76,7 +87,7 @@ Further derived rules:
   (`src/ffi/pyo3.rs:7002`), IPv4. `ipv6_listener` = 1 is the counterfactual.
 - **"One-sided punch" is not a mechanism.** In edge's own history it names a failure (one side
   moved the link, leviculum#89, the 2026-10-31 incident). Since the two-sided commit it ends as a
-  failed attempt, inside `punch_success_share`.
+  failed attempt, inside the per-pairing rates.
 
 ### 2.3 Calibration (DERIVED)
 
@@ -87,8 +98,22 @@ defaults exactly (tested to 1e-9 by exact enumeration, and by sampling):
 - `router_eim_share` by bisection on P(not public, composed stack EIM) = 0.28;
 - `cell_cgn_eim_share` = (0.15 - (1 - `cell_cgnat_share`)) / `cell_cgnat_share`.
 
-`punch_success_share` keeps its meaning as a per-attempt success, applied to every punch the NAT
-pair allows. Two punchable ends on different networks with IPv6 off punch at exactly 0.90 (tested).
+**Per-pairing punch rates (2026-12-08; replaces the single `punch_success_share` 0.90).** A
+rate is a per-attempt success, applied to every punch the NAT pair allows, keyed on how many
+ends are random-allocation EDM. Each end's composed stack is random when any of its non-EIM
+layers allocates at random (MODEL); the shares are Richter et al. 2016 via leviculum
+`docs/direct_link/SURVEY.md`.
+
+| pairing | rate | class | evidence |
+|---|---|---|---|
+| neither end random-allocation EDM (EIM, sequential or port-preserving EDM) | 1.0 | MEASURED | 18/18 EIM controls, 9/9 and 4/4 port-prediction runs, 8/8 cross-NAT (edge v44); n about 39 attempts; CI runners through a facilitator, 2026-11-06 and 2026-11-21/22 |
+| exactly one end random-allocation EDM (birthday spray) | 0.999 | MODEL | the shipped caps, 256 sockets x 1,750 knocks over 64,512 ports (leviculum `docs/direct_link/STRATEGY.md` R7, D8; `natcracker.md`). MEASURED beside it: 0.75 at 128 sockets (9/12, 2026-11-22). A live 256-socket run is pending; `punch_success_one_random_edm` is the one value to update |
+| both ends random-allocation EDM | 0 | DERIVED | by construction (STRATEGY.md R8); edge relays the pair (CIRISEdge#1024) |
+| IPv6 punch (no translation) | 1.0 | MODEL | the no-random rate applied; not measured over IPv6 |
+
+The measured runs are CI runners, not the fleet's NAT mix: the rate is MEASURED per pairing, and
+the fleet's punch success still rests on the MODEL allocation shares. Two punchable ends on
+different networks with IPv6 off punch at exactly 1.0 (tested).
 A target the structure cannot reach (for example a cellular punchable share below the share of
 carriers without CGN) is refused, not clamped.
 
@@ -99,7 +124,14 @@ carriers without CGN) is refused, not clamped.
 | `reach_home_share` | 0.40 | FRONTIER | micro P0 / FSD 4.4 Expected regime: home routers that are public or punchable over IPv4. Calibration target |
 | `public_listener_share` | 0.30 | MODEL | micro P1: of reachable home routers, the share with an inbound IPv4 listener. Calibration target |
 | `cellular_punchable_share` | 0.15 | FRONTIER | micro P2: cellular attachments whose NAT maps endpoint-independently. Calibration target |
-| `punch_success_share` | 0.90 | FRONTIER | micro P3: per-attempt success of a punch the NAT pair allows (loss, timing, the 10 s PUNCH_WINDOW, the two-sided commit of leviculum#89); no fleet number |
+| `punch_success_no_random_edm` | 1.0 | MEASURED | neither end a random-allocation EDM; 18/18 EIM controls, 9/9 and 4/4 prediction runs, 8/8 cross-NAT, about 39 attempts on CI runners (section 2.3); micro P3 `punch_success_eim_pair` restates it |
+| `punch_success_one_random_edm` | 0.999 | MODEL | birthday spray at the shipped caps (256 x 1,750); MEASURED 0.75 at 128 sockets (9/12); the 256-socket run is pending |
+| `punch_success_both_random_edm` | 0.0 | DERIVED | both random: relayed (CIRISEdge#1024) |
+| `ipv6_punch_success` | 1.0 | MODEL | no translation, so the no-random rate; not measured over IPv6 |
+| `router_random_alloc_share` | 0.356 | MODEL | non-EIM home routers allocating at random; Richter et al. 2016 non-cellular (random 35.6 % / sequential 22.2 % / preservation 41.2 %), borrowed for routers |
+| `cgn_random_alloc_share` | 0.356 | MODEL | non-EIM fixed-line CGNs allocating at random; Richter et al. 2016 non-cellular |
+| `cell_random_alloc_share` | 0.447 | MODEL | non-EIM carrier CGNs allocating at random; Richter et al. 2016 cellular (random 44.7 % / sequential 26.0 % / preservation 27.9 %) |
+| `port_prediction` | 1.0 | DERIVED | 1: leviculum predicts a sequential EDM end and sprays a random one (STRATEGY.md R6, R7). 0 = the earlier rule (two non-EIM ends never punch) |
 | `fixed_cable_share` | 0.30 | MODEL | home-weighted share of fixed access on cable; kind of source: national / OECD broadband subscription statistics by technology (varies widely by country) |
 | `fixed_fibre_share` | 0.40 | MODEL | home-weighted share on fibre (DSL takes the rest); same kind of source |
 | `cell_5g_share` | 0.40 | MODEL | share of cellular attachments on 5G (rest 4G); kind of source: operator and industry subscription reports |
@@ -143,7 +175,8 @@ Solved at the defaults (DERIVED, `ReachModel::new`): `port_forward_share` 0.1808
 `router_eim_share` 0.3764, `cell_cgn_eim_share` 0.1053.
 
 Fixed in code, MODEL: a non-EIM mapping is address-dependent 30 % / address-and-port-dependent
-70 % (the pair rule treats both alike); world shape (`WorldShape::default`: 8 streets of 60
+70 % (the pair rule treats both alike); a random allocator counts only behind a non-EIM mapping,
+and the Adversarial regime sets every allocation share to 1 ("hard" CGNAT is a random allocator); world shape (`WorldShape::default`: 8 streets of 60
 households per metro, 6 ISPs per metro, 1 to 3 serving a street, 3 carriers, skewed market
 shares); 1 to 4 phones per household; pair mix family 0.65 / community 0.30 / other 0.05
 (micro `family_share`, `community_share`).
@@ -156,60 +189,80 @@ RESULTS_PLACEHOLDER
 networks (4,000 pairs a cell; a fixed end is a home whose node listens if it can, a cellular end
 a client-only phone):
 
+Regenerated 2026-12-08 under the per-pairing punch rates (section 2.3). The figures before it
+(single `punch_success_share` 0.90, no port prediction) are kept in brackets where they move.
+
 | | cable | fibre | dsl | 4g | 5g |
 |---|---|---|---|---|---|
-| cable | 0.58 | 0.51 | 0.49 | 0.40 | 0.46 |
-| fibre | 0.52 | 0.46 | 0.44 | 0.34 | 0.37 |
-| dsl | 0.51 | 0.44 | 0.45 | 0.31 | 0.33 |
-| 4g | 0.40 | 0.33 | 0.32 | 0.16 | 0.22 |
-| 5g | 0.44 | 0.39 | 0.34 | 0.22 | 0.30 |
+| cable | 0.97 | 0.96 | 0.96 | 0.94 | 0.94 |
+| fibre | 0.95 | 0.95 | 0.95 | 0.92 | 0.93 |
+| dsl | 0.95 | 0.94 | 0.95 | 0.92 | 0.91 |
+| 4g | 0.93 | 0.92 | 0.91 | 0.87 | 0.88 |
+| 5g | 0.94 | 0.93 | 0.93 | 0.87 | 0.91 |
 
-Same network (one ISP or one carrier): cable 0.66, fibre 0.54, DSL 0.51, 4G 0.39, 5G 0.52.
-Two phones on ONE carrier are more than twice as likely to go direct as two on different 4G
-carriers (0.39 vs 0.16): they share the carrier's IPv6 deployment and firewall, which outweighs
-the hairpin they need for an IPv4 punch.
+(Before: 0.16 to 0.58; 4g x 4g 0.16.) Same network (one ISP or one carrier): cable 0.92, fibre
+0.85, DSL 0.85, 4G 0.59, 5G 0.69 (before 0.66, 0.54, 0.51, 0.39, 0.52). On one network the
+CGN's hairpin still gates an IPv4 punch, so two phones on one carrier are now LESS likely to go
+direct than two on different carriers (0.59 vs 0.87 on 4G); before, the shared IPv6 made it the
+other way round.
 
 Mechanism mix over the matrix cells: public listener 0.14, IPv6 punch 0.15, hole punch 0.04,
-peer-reflexive punch 0.09, relay 0.58.
+peer-reflexive punch 0.09, port prediction 0.24, birthday spray 0.27, relay 0.07 (before: relay
+0.58, no prediction or spray).
 
 **Against the micro rule, by class pair** (same endpoints): public x any 1.00 (same);
-punchable x punchable 0.90 (same, by calibration); punchable x hard **0.37** (micro 0); hard x
-hard **0.16** (micro 0). The difference is the peer-reflexive punch (an EIM end whose filter
-admits the new port) and IPv6.
+punchable x punchable 1.00 (same, by calibration; before 0.90); punchable x hard **1.00** (micro 0;
+before 0.37); hard x hard **0.85** (micro 0; before 0.16). The difference is now mostly port
+prediction and the spray, then IPv6 and the peer-reflexive punch.
 
 **Relay share** (share of pairs needing a forwarder; family 0.65 / community 0.30 / other 0.05;
 256 metros of 8 streets x 60 households; mean (standard error) [p10, p90] across metros):
 
-| regime (FSD 4.4) | correlated | independent, same marginals | delta (se) |
-|---|---|---|---|
-| Optimistic (reach 0.65) | 0.288 (0.006) [0.17, 0.43] | 0.290 (0.001) [0.27, 0.31] | -0.002 (0.006) |
-| Expected (0.40) | 0.437 (0.006) [0.31, 0.55] | 0.444 (0.001) [0.42, 0.46] | -0.007 (0.006) |
-| Pessimistic (0.15) | 0.585 (0.003) [0.52, 0.64] | 0.591 (0.001) [0.58, 0.61] | -0.006 (0.003) |
-| Adversarial (0) | 0.653 (0.001) [0.64, 0.67] | 0.652 (0.001) [0.64, 0.67] | +0.001 (0.001) |
+| regime (FSD 4.4) | correlated | independent, same marginals | delta (se) | before (correlated) |
+|---|---|---|---|---|
+| Optimistic (reach 0.65) | 0.080 (0.003) [0.05, 0.13] | 0.066 (0.000) [0.06, 0.07] | +0.013 (0.003) | 0.288 [0.17, 0.43] |
+| Expected (0.40) | 0.119 (0.004) [0.06, 0.20] | 0.098 (0.000) [0.09, 0.11] | +0.021 (0.004) | 0.437 [0.31, 0.55] |
+| Pessimistic (0.15) | 0.168 (0.005) [0.08, 0.29] | 0.141 (0.001) [0.13, 0.16] | +0.027 (0.005) | 0.585 [0.52, 0.64] |
+| Adversarial (0) | 0.653 (0.001) [0.64, 0.67] | 0.652 (0.001) [0.64, 0.67] | +0.001 (0.001) | 0.653 |
 
-(Adversarial is not 1: family pairs on one household LAN stay direct.)
+(Adversarial is not 1: family pairs on one household LAN stay direct. It does not move because
+the regime makes every allocator random.)
 
-Decomposition at Expected, correlated: the micro rule on the same worlds gives 0.573; switching
-off IPv6 candidates gives 0.527; switching off IPv6 and peer-reflexive gives 0.575, i.e. the
-joint model with both off reproduces the micro rule (the comparability check).
+Direct share is one minus these: Expected 0.881, was 0.563.
+
+Decomposition at Expected, correlated: the micro rule on the same worlds gives 0.565; IPv6
+candidates off gives 0.147; port prediction and spray off (the earlier rule at the new rates)
+gives 0.417, so the rate change alone (0.90 to 1.0) moves the share by 0.020 (0.437 to 0.417)
+and prediction with the spray by 0.298 (0.417 to 0.119); IPv6, peer-reflexive and prediction all
+off gives 0.571, close to the micro rule (the comparability check).
 
 **Per street** (community pairs, every cross-household pair of a street, 256 streets):
-correlated mean 0.60, p10 0.31, p50 0.60, p90 0.88; independent mean 0.65, p10 0.58, p50 0.65,
-p90 0.73.
+correlated mean 0.116, p10 0.004, p50 0.055, p90 0.372; independent mean 0.065, p10 0.037, p50
+0.062, p90 0.097 (before: correlated mean 0.60, p10 0.31, p50 0.60, p90 0.88; independent 0.65,
+0.58, 0.65, 0.73).
 
-**The finding (MODEL).** At the same per-endpoint marginals, correlation barely moves the mean
-relay share (Expected: -0.007, about one standard error; no regime moves it by more than 0.007),
-but it widens the spread: the p10-p90 band across metros grows from 0.04 to 0.24 wide, and across
-streets from 0.15 to 0.57. A street served by an EIM ISP with IPv6 relays a third of its pairs;
-one on a symmetric CGN relays nearly nine in ten. The mean is the wrong summary for the R5
-street and for seat or relay sizing: provisioning for the mean street under-provisions the
-streets that need relays most. This depends on the MODEL world shape (1 to 3 ISPs a street,
-skewed market shares) and should be re-run on the `topology` package's AS graph.
+**The finding (MODEL).** Correlation still widens the spread more than it moves the mean
+(Expected: +0.021 on the mean; the metro p10-p90 band grows from 0.02 to 0.14 wide, the street
+band from 0.06 to 0.37). The median street now relays about one community pair in twenty; the
+p90 street, served by CGNs that allocate at random, more than one in three. The mean is still
+the wrong summary for seat or relay sizing. Correlation now RAISES the mean, where before it
+lowered it slightly: random allocators shared on one network relay together. This depends on
+the MODEL world shape and on the MODEL allocation shares (Richter et al., per AS, borrowed for
+home routers), and should be re-run on the `topology` package's AS graph.
 
-**The second finding (MODEL).** The joint model's Expected relay share (0.44) is 0.14 below the
-micro rule's on the same endpoints (0.57). That gap is not correlation; it is two mechanisms the
-micro rule leaves out and edge has: IPv6 host candidates (0.09 of it: 0.527 -> 0.437) and the
-peer-reflexive punch (0.05: 0.575 -> 0.527). If those are right, the micro tier over-counts relayed pairs at its own defaults.
+**The second finding (MODEL).** The joint model's Expected relay share (0.119) is 0.45 below the
+micro rule's on the same endpoints (0.565). Most of the gap is port prediction and the birthday
+spray (0.30), then IPv6 host candidates and the peer-reflexive punch. The micro tier, which
+punches only between two punchable ends, over-counts relayed pairs by about five times at its
+own defaults.
+
+**How far to trust the drop (inference).** Two inputs carry it. The allocation shares are a
+borrowed per-AS survey, not a fleet number. And the 2026-12-08 rule keys the rate on allocation
+alone: leviculum's own pair table (`natcracker.md`) gives no path for some EDM x EDM pairs this
+rule punches at 1.0 or 0.999 (section 2.2). Hard x hard pairs are 0.85 direct here; the earlier
+rule gave 0.16. Until fleet counters (section 5, A1 to A3) or a filtering-aware rule exist, the
+true Expected relay share lies between this model's 0.119 and the earlier rule's 0.417 at these
+rates.
 
 **Calibration tension (inference).** Hitting 28 % punchable homes with this structure needs only
 38 % of home routers to map endpoint-independently (`router_eim_share` 0.376). NAT-type surveys
@@ -249,7 +302,7 @@ v45 tag. Two items of B are features rather than counters and are marked **FEATU
 |---|---|---|---|
 | A1 | direct-link proposals made | `EdgeMetrics::direct_link` label `DIRECT_LINK_PROPOSED` | denominator of every rate below |
 | A2 | proposals that ended with a direct path | `DIRECT_LINK_ESTABLISHED` (same map) | fleet direct share of room-peer pairs: this model's output (`1 - relay share` over proposing pairs) |
-| A3 | punches that never got through (symmetric NAT, firewall, no route) | `DIRECT_LINK_FAILED_PUNCH` | with A2, the fleet punch failure rate; checks `punch_success_share` x the share of non-EIM x non-EIM pairs |
+| A3 | punches that never got through (symmetric NAT, firewall, no route) | `DIRECT_LINK_FAILED_PUNCH` | with A2, the fleet punch failure rate; checks the per-pairing rates against the model's mix of random-allocation pairings |
 | A4 | the facilitator did not answer this node's probe | `DIRECT_LINK_FAILED_PROBE` | UDP-blocked networks (not modelled, section 7) |
 | A5 | other endings | `DIRECT_LINK_FAILED_TIMEOUT`, `_FAILED_REJECTED`, `_FAILED_GLARE`, `_FAILED_HELD`, `_FAILED_INTERFACE_LOST`, `_FAILED_PEER_FELL_BACK`, `DIRECT_LINK_LOST` | separates NAT failures (A3) from timing and mobility ones the model does not have |
 | A6 | proposals not made for want of a facilitator | `DIRECT_LINK_OFF_NO_FACILITATOR` (same map) | `PairCtx::may_punch` false share |
@@ -296,8 +349,9 @@ filtering, IPv6 share) would replace that one draw; nothing downstream changes.
 
 - It is calibrated, not measured: the class marginals are the micro defaults by construction.
   Every pair-level number is MODEL (or FRONTIER where a FRONTIER input dominates).
-- Port prediction, TCP punching, UPnP/PCP and TURN-like relaying are absent because edge does not
-  do them; if edge adds one, the rule table must change.
+- TCP punching, UPnP/PCP and TURN-like relaying are absent because edge does not do them; if
+  edge adds one, the rule table must change. Port prediction and the birthday spray are in
+  (2026-12-08), keyed on allocation alone, not on filtering (section 2.2).
 - Time is absent: a punch's outcome is a probability per attempt; NAT mapping timeouts, retries
   (`DIRECT_PUNCH_FAILED_BACKOFF` 1 h), network moves and the link's later death are micro's job.
 - UDP-blocked networks (the facilitator probe never answers) and enterprise / campus networks
@@ -322,7 +376,9 @@ filtering, IPv6 share) would replace that one draw; nothing downstream changes.
    (`phone_on_carrier`), the same carrier for a household's phones with
    `family_same_carrier_share`.
 3. `punch_possible` / `punch_would_succeed`: replace with
-   `direct_path(a, b, ctx, &params).mechanism.is_punch()` and `punch_roll < p`.
+   `direct_path(a, b, ctx, &params).mechanism.is_punch()` and `punch_roll < p`. Until then micro
+   punches only punchable x punchable, at `punch_success_eim_pair` 1.0, and so misses every
+   punchable x hard and hard x hard pair the joint model punches (section 4).
 4. `unpunched_direct`'s listener rule is unchanged (it is the same rule).
 The page's `reach_home_share` slider keeps working: it is the calibration target.
 
@@ -370,14 +426,15 @@ world, DERIVED counts):
 
 | class | nodes | pair-ends | direct | relayed | punch attempts (failed) | held mappings |
 |---|---|---|---|---|---|---|
-| fixed | 480 | 1671 | 1089 | 582 | 617 (392) | 239 |
-| phone on Wi-Fi | 771 | 3036 | 2073 | 963 | 886 (587) | 314 |
-| phone on carrier | 439 | 1717 | 754 | 963 | 1467 (763) | 754 |
+| fixed | 480 | 1671 | 1350 | 321 | 617 (131) | 500 |
+| phone on Wi-Fi | 771 | 3036 | 2459 | 577 | 886 (201) | 700 |
+| phone on carrier | 439 | 1717 | 1279 | 438 | 1467 (238) | 1279 |
 
-Pairs by outcome: direct IPv6 584, direct listener 79, punched 30, relayed without attempt 383,
-punch failed 871, LAN 1265. A phone on a carrier is an end of a relayed pair 56% of the time
-(963 / 1717) and holds a mapping for every direct path it has (it never listens): that is the
-radio-awake cost the energy package will price.
+Pairs by outcome: direct IPv6 659, direct listener 79, punched 541, relayed without attempt 383,
+punch failed 285, LAN 1265 (per-pairing rates; before: direct IPv6 584, punched 30, punch failed
+871). A phone on a carrier is an end of a relayed pair 26% of the time (438 / 1717; before 56%)
+and holds a mapping for every direct path it has (it never listens): 1,279 held mappings, up
+from 754, which is the radio-awake cost the energy package will price.
 
 ### 9.3 Globe view (`reach::hooks`, layout agreed with the globe package)
 Scenario: 3 streets x 12 households (about 130 devices), 4 ISPs (at most 2 per street), 3
@@ -407,6 +464,15 @@ mapping and filtering (a phone on the home Wi-Fi gains here, not in (b-l)); (c) 
 = 1; (d) (b) and (c); (e) what leviculum#101 builds (section 10.6): home nodes map their
 direct-link session sockets only, no listener, phones off (`port_mapping_listener` = 0,
 `port_mapping_phones` = 0).
+
+**Not regenerated under the per-pairing rates.** The tables of 10.1 to 10.6 are the earlier rule
+(single `punch_success_share` 0.90, no port prediction). Re-run 2026-12-08 (`cewp-cli nat-cf 1`):
+(a) as shipped 0.119 [0.057, 0.200], street p10 / p50 / p90 0.004 / 0.055 / 0.372; (b-l) gain
+0.015; (b) 0.025; (c) 0.000; (d) 0.025; (e) 0.007. Prediction and the spray already reach most of
+what a mapping client would, so the mapping gain shrinks from 0.138 to 0.025 for (b) and from
+0.047 to 0.007 for (e). Direct share, room peers off one LAN, (a): home x home 0.879, phone x home
+0.910, phone x phone 0.860 (before 0.521, 0.371, 0.304). Regenerating the prose is owed
+(`FSD/twin/OWED.md`).
 
 ### 10.1 Expected regime
 
@@ -508,7 +574,7 @@ Case (e) encodes the rule as follows:
   existing peer-reflexive path carries it. The lease and protocol rules are levi's inference from
   RFC 6887 and RFC 6886.
 - **Only proposed pairs.** Room peers and call members only (`PairCtx::may_punch`). The punch
-  still succeeds at `punch_success_share`.
+  still succeeds at its per-pairing rate (section 2.3).
 - **Not live: the TCP listener.** Edge publishes no live IP hint for a home, so (b-l)'s listener
   remains a counterfactual even with that branch (`port_mapping_listener` = 0 in (e)).
 - **Phones off.** Platform limits on Android and iOS, and suspended apps stop renewing their

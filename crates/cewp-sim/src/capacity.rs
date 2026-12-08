@@ -375,7 +375,7 @@ cost_params! {
     AudioCallBpsPerDirection = "audio_call_bps_per_direction", 24_000.0, Model, "media payload one end of an audio-only call sends: Opus 24 kbit/s (media.md 3.4)";
     CallVideoShare = "call_video_share", 1.0, Model, "share of relayed calls that carry video; 1 is the sizing case";
     CallActiveDeviceShare = "call_active_device_share", 0.01, Frontier, "share of a seat's devices in a two-party call at the busy hour; no fleet number; an explicit axis";
-    CallRelayShare = "call_relay_share", 0.437, Model, "share of call pairs with no direct path: the reach model's relay share of pairs at the Expected regime, correlated, 256 metros (nat.md 'Relay share', 0.437, street p10-p90 0.31-0.88); the reach model does not choose the forwarder, so it is not called from here; re-read it when nat.md changes";
+    CallRelayShare = "call_relay_share", 0.119, Model, "share of call pairs with no direct path: the reach model's relay share of pairs at the Expected regime, correlated, 256 metros, under the per-pairing punch rates (nat.md section 4: 0.119, metro p10-p90 0.06-0.20, street p10-p90 0.004-0.37; 0.437 under the earlier single 0.90 rate and no port prediction, the upper bound while the allocation-only rule is unchecked against filtering); the reach model does not choose the forwarder, so it is not called from here; re-read it when nat.md changes";
     CallSeatForwarderShare = "call_seat_forwarder_share", 1.0, Frontier, "share of relayed calls whose forwarder is a seat rather than a home relay (CC 5.4.6); the field calls all forwarded through the seat; no fleet split";
 }
 
@@ -3293,7 +3293,7 @@ mod tests {
         let p = CostParams::calibrated();
         let sc = Scenario::v45(10_000.0);
         let o = run(&p, &sc);
-        let want = 10_000.0 * 0.01 / 2.0 * 0.437;
+        let want = 10_000.0 * 0.01 / 2.0 * p.get(C::CallRelayShare);
         assert!((o.relayed_calls - want).abs() < 1e-9, "{}", o.relayed_calls);
         assert!((o.seat_media_bytes_per_s - want * seat_media_bytes_per_relayed_call(&p)).abs() < 1e-6);
         let mut q = p.clone();

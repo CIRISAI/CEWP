@@ -127,7 +127,7 @@ params! {
     ReachHomeShare = "reach_home_share", 0.40, Frontier, "FSD 4.4 Expected regime; real NAT mix awaits leviculum#100";
     PublicListenerShare = "public_listener_share", 0.30, Model, "of reachable home routers, the share with an inbound listener (IPv6 / forwarded port) rather than punch-only";
     CellularPunchableShare = "cellular_punchable_share", 0.15, Frontier, "direct_path.rs: failed punch = symmetric NAT, 'common on cellular'; no number exists";
-    PunchSuccessShare = "punch_success_share", 0.90, Frontier, "two punchable ends still miss sometimes (one-sided punch, leviculum#89); no fleet number";
+    PunchSuccessEimPair = "punch_success_eim_pair", 1.0, Sourced, "MEASURED: a punch between two punchable (endpoint-independent) ends; micro's only punching pair, and neither end a random-allocation EDM, so the reach model's punch_success_no_random_edm: 18/18 EIM controls, 9/9 and 4/4 prediction runs, 8/8 cross-NAT (edge v44), about 39 attempts, 2026-11-06 and 2026-11-21/22 (FSD/twin/nat.md 2.3)";
     ServerTierShare = "server_tier_share", 0.08, Model, "FSD 4.4 Expected regime (share of devices that are hosted servers)";
     RelayOfferingShare = "relay_offering_share", 0.90, Model, "FSD 4.4 Expected regime (owners who leave the relay default on)";
     MobileOfflineShare = "mobile_offline_share", 0.15, Model, "FSD 4.4 Expected regime p_offline (stationary share of time a phone is suspended)";
@@ -2577,7 +2577,7 @@ impl MicroWorld {
 
     fn settle_punches(&mut self) {
         let t = self.t;
-        let p_ok = self.params.share(P::PunchSuccessShare);
+        let p_ok = self.params.share(P::PunchSuccessEimPair);
         let due: Vec<Punch> = self.punches.iter().copied().filter(|p| p.done_at <= t).collect();
         self.punches.retain(|p| p.done_at > t);
         for p in due {
@@ -2615,7 +2615,7 @@ impl MicroWorld {
     /// Whether a punch between the pair, on their current networks, would come up.
     #[must_use]
     pub fn punch_would_succeed(&self, a: usize, b: usize) -> bool {
-        self.punch_possible(a, b) && self.punch_roll(a, b) < self.params.share(P::PunchSuccessShare)
+        self.punch_possible(a, b) && self.punch_roll(a, b) < self.params.share(P::PunchSuccessEimPair)
     }
 
     /// The pending punch of a pair, if any (for the picture).
@@ -3558,7 +3558,7 @@ mod tests {
         if w.unpunched_direct(ap, bp).is_none() {
             assert_eq!(first, Route::Relayed);
             assert!(w.punching(ap, bp));
-            w.params.set(P::PunchSuccessShare, 1.0);
+            w.params.set(P::PunchSuccessEimPair, 1.0);
             w.step(DIRECT_PATH_BUDGET_S + 1.0);
             assert_eq!(w.link_between(ap, bp).map(|l| l.kind), Some(LinkKind::Punched));
             assert_eq!(w.send(ap, bp), Route::Direct);
@@ -3573,7 +3573,7 @@ mod tests {
         w.pin(ap, true, true, false);
         w.pin(bp, true, true, false);
         w.introduce(ap, bp);
-        w.params.set(P::PunchSuccessShare, 0.0);
+        w.params.set(P::PunchSuccessEimPair, 0.0);
         w.step(12.0);
         if w.unpunched_direct(ap, bp).is_some() {
             return;

@@ -355,7 +355,7 @@ pub const PAGE_CLAIMS: &[PageClaim] = &[
         class: Derived,
         shows: "A direct-path punch gets a 20 s budget.",
         source: "crates/cewp-sim/src/micro.rs module doc (CIRISEdge src/transport/direct_path.rs: 20 s budget, 1 h back-off)",
-        failure: &["Whether a punch succeeds is FRONTIER (punch_success_share, cellular_punchable_share)."],
+        failure: &["Which ends can punch rests on FRONTIER shares (reach_home_share, cellular_punchable_share); a punch between two punchable ends succeeds at punch_success_eim_pair 1.0 (MEASURED, about 39 attempts on CI runners, not the fleet)."],
         ..BASE
     },
     PageClaim {
@@ -947,9 +947,9 @@ pub const PAGE_CLAIMS: &[PageClaim] = &[
         live: true,
         shows: "Rows sent, direct, shaped, relayed, held and handed over, punches tried and up, replication rounds served, and each device's state in the street patch.",
         source: "crates/cewp-sim/src/micro.rs: MicroWorld step, exported through kernel-wasm micro_buf; docs/globe.js updateFocalChip, renderNodeCard",
-        param: "PARAM_SPECS (MODEL rows) plus three FRONTIER rows: reach_home_share, cellular_punchable_share, punch_success_share",
+        param: "PARAM_SPECS (MODEL rows) plus two FRONTIER rows, reach_home_share and cellular_punchable_share, and one MEASURED row, punch_success_eim_pair",
         failure: &[
-            "Who can punch to whom rests on three FRONTIER shares (leviculum#100: no field NAT mix yet).",
+            "Who can punch to whom rests on two FRONTIER shares (leviculum#100: no field NAT mix yet); the punch rate itself is measured on CI runners only.",
             "Device rhythms (sleep, Wi-Fi dwell, charging) are MODEL means, not traces.",
         ],
         reproduce: "cargo test -p cewp-sim micro",

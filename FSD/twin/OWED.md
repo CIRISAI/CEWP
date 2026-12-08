@@ -57,6 +57,32 @@ knee from `calibration_view_knee`).
 > `calibration_view_knee`), :2486 (cache and budget built), :2487 (Global planes walk every key;
 > TTL revalidates ≤256 reads a listing). No figure in `docs/*.html`.
 
+## nat: per-pairing punch rates (branch twin/media-relay-bytes, 2026-12-08)
+
+The single `punch_success_share` (0.90, FRONTIER) is gone; `reach.rs` keys the rate on how many
+ends are random-allocation EDM (`FSD/twin/nat.md` §2.3) and adds port prediction and the birthday
+spray. Expected relay share 0.437 → 0.119. Owed:
+
+- **The 256-socket spray run.** `punch_success_one_random_edm` is MODEL 0.999 at the shipped caps
+  (256 sockets × 1,750 knocks); the only live point is 0.75 at 128 sockets (9/12, 2026-11-22). A
+  live 256-socket run is in progress elsewhere: put its rate, n and date into that one parameter
+  (`reach.rs` `R::PunchOneRandomEdm`) and re-run `cewp-cli nat 1` / `nat-cf 1`.
+- **Rate against filtering.** The 2026-12-08 rule ignores filtering; leviculum's
+  `docs/direct_link/natcracker.md` gives no path for several EDM × EDM pairs the twin punches
+  (nat.md §2.2). Either confirm the rule with runs on those pairs or make the rate
+  filtering-aware; until then 0.119 is a lower bound on the Expected relay share and 0.417 (the
+  earlier rule at the new rates) an upper one.
+- **The measured rate's definition.** n ≈ 39 attempts on CI runners through a facilitator, not the
+  fleet: per attempt, on the pairings those runners present. A fleet rate needs nat.md §5 A1–A3
+  summed per day; only then is any fleet-level punch figure citable. No other punch figure is on
+  record.
+- **Regeneration.** nat.md §10 prose and tables (the §10 banner gives the new headline figures),
+  `FSD/twin/locality.md`'s path model (relayed share of pairs 0.254 / 0.213 / 0.517 → 0.112 /
+  0.101 / 0.191), `FSD/twin/energy.md`'s result tables (they used the old counters; the baked
+  counters in `street_energy.rs` are updated), and `docs/kernel/kernel_scale.wasm` (micro's
+  default is now 1.0; the committed wasm still has 0.90). The micro tier still punches only
+  punchable × punchable (nat.md §8 item 3).
+
 ## Not yet merged
 
 - failures: no commits on twin/failures yet.

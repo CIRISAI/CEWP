@@ -306,7 +306,7 @@ The 2 is the two ends of a two-party call: both streams arrive at the seat and b
 | `audio_call_bps_per_direction` | 24 kbit/s | MODEL | Opus, media.md §3.4 |
 | `call_video_share` | 1 | MODEL | the sizing case: every relayed call carries video |
 | `call_active_device_share` | 0.01 | FRONTIER | devices in a call at the busy hour; no fleet number |
-| `call_relay_share` | 0.437 | MODEL | nat.md "Relay share", Expected regime, correlated (street p10–p90 0.31–0.88). A parameter, not a call into `reach`: the reach model counts pairs with no direct path but does not choose their forwarder |
+| `call_relay_share` | 0.119 | MODEL | nat.md §4 "Relay share", Expected regime, correlated, under the per-pairing punch rates (street p10–p90 0.004–0.37); 0.437 under the earlier rule, the upper bound until the allocation-only rule is checked against filtering. A parameter, not a call into `reach`: the reach model counts pairs with no direct path but does not choose their forwarder |
 | `call_seat_forwarder_share` | 1 | FRONTIER | relayed calls forwarded by a seat rather than a home relay (CC 5.4.6); the field calls all went through the seat |
 
 Worked example, one relayed video call at 2 Mbit/s of payload each way: 2 × 2 × 2.5 =
@@ -314,7 +314,8 @@ Worked example, one relayed video call at 2 Mbit/s of payload each way: 2 × 2 �
 and out**. The same call audio-only (24 kbit/s each way): 2 × 24 × 6.13 = 294 kbit/s each way,
 0.26 GB an hour in and out. Field check: at 1.94 Mbit/s each way the formula gives 9.70 Mbit/s
 (measured in 9.71, out 9.20); at 0.49, 2.45 (measured 2.49 / 2.37). At the defaults a
-10,000-device seat carries 21.85 relayed calls at 2.62 Mbit/s each, 57.2 Mbit/s each way.
+10,000-device seat carries 5.95 relayed calls at 2.62 Mbit/s each, 15.6 Mbit/s each way (21.85
+calls and 57.2 Mbit/s at the earlier rule's 0.437).
 
 Not modelled: the CPU of forwarding (the field seat went from a 1.5–3.7 % baseline to 5.8 %
 at 0.98 Mbit/s of payload and 19.8 % at 3.87, the field figure to fit once a second rate on
