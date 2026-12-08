@@ -79,8 +79,8 @@ spray. Expected relay share 0.437 → 0.119. Owed:
 - **Regeneration.** nat.md §10 prose and tables (the §10 banner gives the new headline figures),
   `FSD/twin/locality.md`'s path model (relayed share of pairs 0.254 / 0.213 / 0.517 → 0.112 /
   0.101 / 0.191), `FSD/twin/energy.md`'s result tables (they used the old counters; the baked
-  counters in `street_energy.rs` are updated), and `docs/kernel/kernel_scale.wasm` (micro's
-  default is now 1.0; the committed wasm still has 0.90). The micro tier still punches only
+  counters in `street_energy.rs` are updated). (`docs/kernel/kernel_scale.wasm` is rebuilt on this branch; its
+  media digest is 0x8c7b82312e0969cb, native and in node.) The micro tier still punches only
   punchable × punchable (nat.md §8 item 3).
 
 ## Not yet merged
