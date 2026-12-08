@@ -368,10 +368,67 @@ cost_params! {
     SeatInitiatorDeviceShare = "seat_initiator_device_share", 0.0, Frontier, "share of devices the server's host names as the seat's own replication peers, so the seat INITIATES a round to each on the five bootstrap planes every cadence (it lists to build its Summary and receives a reply); a node initiates only to host-named peers (8e46165 runtime.rs set_peers :2637), bundle seats (bundle_bootstrap_peers :1162) and homed nodes (HomedPeers::register :1243), so this is the server's choice and not read; 0 unless the server names devices";
     // ---- rounds that carry a new row --------------------------------------
     IngestReadsPerRow = "ingest_reads_per_row", 3.0, Model, "counted reads to admit one new row (dedup, supersede, standing) beside its verify";
+    // ---- relayed media at a seat (bytes only; no CPU term) ------------------
+    VideoWireOverhead = "video_wire_overhead", 2.5, Measured, "interface bytes / media payload bytes at a seat forwarding two-party video calls (2026-12-08, one serve seat, edge v47.2.1, direct links off, every leg Forwarded{hops:2}, 0.0% loss, TCP seat links): payload 0.98 Mbit/s -> in 2.49 / out 2.37 (2.54 / 2.42); payload 3.87 -> in 9.71 / out 9.20 (2.51 / 2.38); interval [2.38, 2.54]; the same at both rates, so per packet; the payload includes the calls' audio; CIRISEdge#1107. The derived TCP figure is 2.30 (video_wire_overhead_tcp_derived)";
+    AudioWireOverhead = "audio_wire_overhead", audio_wire_overhead_tcp_derived(), Derived, "seat-link bytes / payload of an audio-only (Opus 60 B / 20 ms) call: (RNS packet 323 + HDLC escapes 2/256 + HDLC flags 2 + IPv4/TCP 40) / 60 = 6.13 (media.rs chunk_rns_bytes(60); edge v47.2.1 call/wire.rs CHUNK_OVERHEAD 156, mesh/seal.rs 26); no TCP options, Ethernet header or ACKs, so a floor: the same arithmetic gives 2.30 for video against a measured 2.5";
+    VideoCallBpsPerDirection = "video_call_bps_per_direction", 524_000.0, Model, "media payload one end of a video call sends, audio included: media.md 3.4 H.264 500 kbit/s + Opus 24 kbit/s; the field calls ran 0.49 and 1.94 Mbit/s each way";
+    AudioCallBpsPerDirection = "audio_call_bps_per_direction", 24_000.0, Model, "media payload one end of an audio-only call sends: Opus 24 kbit/s (media.md 3.4)";
+    CallVideoShare = "call_video_share", 1.0, Model, "share of relayed calls that carry video; 1 is the sizing case";
+    CallActiveDeviceShare = "call_active_device_share", 0.01, Frontier, "share of a seat's devices in a two-party call at the busy hour; no fleet number; an explicit axis";
+    CallRelayShare = "call_relay_share", 0.437, Model, "share of call pairs with no direct path: the reach model's relay share of pairs at the Expected regime, correlated, 256 metros (nat.md 'Relay share', 0.437, street p10-p90 0.31-0.88); the reach model does not choose the forwarder, so it is not called from here; re-read it when nat.md changes";
+    CallSeatForwarderShare = "call_seat_forwarder_share", 1.0, Frontier, "share of relayed calls whose forwarder is a seat rather than a home relay (CC 5.4.6); the field calls all forwarded through the seat; no fleet split";
 }
 
 /// Number of cost parameters.
 pub const COST_COUNT: usize = COST_SPECS.len();
+
+/// IPv4 + TCP headers per segment on a seat link, no options (bytes).
+pub const SEAT_LINK_IP_TCP_BYTES: f64 = 40.0;
+/// HDLC frame flags around one RNS packet on a TCP interface (bytes).
+pub const HDLC_FLAG_BYTES: f64 = 2.0;
+/// Opus frame of the media model: 24 kbit/s in 20 ms (media.md 3.4).
+pub const OPUS_FRAME_BYTES: u32 = 60;
+
+/// Bytes of one RNS packet of `rns` bytes on a TCP seat link: HDLC escapes (two of 256 byte
+/// values, random after the link token), flags, IPv4/TCP. No options, Ethernet header or ACKs.
+#[must_use]
+pub const fn seat_link_bytes(rns: u32) -> f64 {
+    let r = rns as f64;
+    r + r * 2.0 / 256.0 + HDLC_FLAG_BYTES + SEAT_LINK_IP_TCP_BYTES
+}
+
+/// Seat-link bytes over payload of an Opus frame (no fragment marker): 6.13.
+#[must_use]
+pub const fn audio_wire_overhead_tcp_derived() -> f64 {
+    seat_link_bytes(crate::media::chunk_rns_bytes(OPUS_FRAME_BYTES)) / OPUS_FRAME_BYTES as f64
+}
+
+/// Seat-link bytes over payload of a full video fragment (237 B of media): 2.30, against the
+/// MEASURED `video_wire_overhead` 2.5.
+#[must_use]
+pub const fn video_wire_overhead_tcp_derived() -> f64 {
+    use crate::media::{chunk_rns_bytes, frame_budget, FRAGMENT_MARKER_LEN, RNS_BASE_MTU};
+    let fb = frame_budget(RNS_BASE_MTU);
+    seat_link_bytes(chunk_rns_bytes(fb)) / (fb - FRAGMENT_MARKER_LEN) as f64
+}
+
+/// Interface bytes per second one relayed two-party call costs a seat in EACH direction of its
+/// interface (in = out): both ends' streams arrive and both leave, so
+/// 2 × payload per direction × wire overhead, mixed over video and audio-only calls.
+#[must_use]
+pub fn seat_media_bytes_per_relayed_call(p: &CostParams) -> f64 {
+    let v = p.get(C::CallVideoShare).clamp(0.0, 1.0);
+    let video = p.get(C::VideoCallBpsPerDirection) * p.get(C::VideoWireOverhead);
+    let audio = p.get(C::AudioCallBpsPerDirection) * p.get(C::AudioWireOverhead);
+    2.0 * (v * video + (1.0 - v) * audio) / 8.0
+}
+
+/// Relayed two-party calls through one seat serving `devices`: devices in a call / 2, times
+/// the share with no direct path, times the share a seat (not a home) forwards.
+#[must_use]
+pub fn relayed_calls_at_seat(p: &CostParams, devices: f64) -> f64 {
+    devices * p.get(C::CallActiveDeviceShare) / 2.0 * p.get(C::CallRelayShare) * p.get(C::CallSeatForwarderShare)
+}
 
 /// The cost parameters.
 #[derive(Debug, Clone)]
@@ -1399,6 +1456,11 @@ pub struct Outcome {
     pub seat_links: f64,
     /// Seat egress, bytes per second (idle rounds).
     pub seat_egress_bytes_per_s: f64,
+    /// Relayed two-party calls through the seat at the busy hour.
+    pub relayed_calls: f64,
+    /// Relayed media at the seat, bytes per second in EACH direction of its interface (in =
+    /// out); not in `seat_egress_bytes_per_s`, which is the control plane alone.
+    pub seat_media_bytes_per_s: f64,
     /// Bytes per cadence each direction for one in-sync device round set with one seat.
     pub device_bytes_per_cadence: f64,
     /// First-contact bytes a device receives from its first seat.
@@ -1662,6 +1724,7 @@ pub fn run(p: &CostParams, s: &Scenario) -> Outcome {
     let dev_bytes = bytes_per_cadence(p, s.shape, nodes);
     let at_seat_devices = at_seat_fleet * share;
     let egress = at_seat_devices * dev_bytes / p.get(C::CadenceS);
+    let relayed_calls = relayed_calls_at_seat(p, at_seat_devices);
     Outcome {
         seat,
         seat_load,
@@ -1669,6 +1732,8 @@ pub fn run(p: &CostParams, s: &Scenario) -> Outcome {
         proxy_load,
         seat_links: at_seat_devices + fellows + proxies_here,
         seat_egress_bytes_per_s: egress,
+        relayed_calls,
+        seat_media_bytes_per_s: relayed_calls * seat_media_bytes_per_relayed_call(p),
         device_bytes_per_cadence: dev_bytes,
         first_contact_bytes: first_contact_bytes(p, s.shape, nodes),
     }
@@ -2490,6 +2555,7 @@ pub fn million_terms(p: &CostParams, read: ReadSet) -> Vec<Term> {
         Term { name: "seat CPU total", value: format!("{} cores of {} (rho {:.1})", fmt_n(o.seat_load.cpu_cores), fmt_n(p.get(C::SeatCores)), o.seat_load.rho), tag: "sum" },
         Term { name: "sweep permits", value: format!("rho {:.2}", o.seat_load.rho_permit), tag: "DERIVED" },
         Term { name: "seat egress", value: format!("{} Mbit/s", fmt_n(o.seat_egress_bytes_per_s * 8.0 / 1.0e6)), tag: "DERIVED (ref bytes) / MODEL (refs per Pull)" },
+        Term { name: "relayed media at the seat", value: format!("{} relayed calls, {} Mbit/s in and {} out ({} GB/h per relayed call, both ways)", fmt_n(o.relayed_calls), fmt_n(o.seat_media_bytes_per_s * 8.0 / 1.0e6), fmt_n(o.seat_media_bytes_per_s * 8.0 / 1.0e6), fmt_n(2.0 * seat_media_bytes_per_relayed_call(p) * 3600.0 / 1.0e9)), tag: "MEASURED (wire overhead) x MODEL (bitrate, relay share) x FRONTIER (calls per device, seat forwarder share)" },
         Term { name: "device links at the seat", value: format!("{} (cap {})", fmt_n(o.seat_links), fmt_n(p.get(C::LiveLinkCap))), tag: "PROVISIONAL cap" },
         Term { name: "shaped device links at the seat", value: format!("8 of {} (the rest run unshaped on the same homing link)", fmt_n(o.seat_links)), tag: "SOURCED (edge link_shaping.rs:751 NODE_CAP_LINKS; seat class is seat to seat only, :2867)" },
         Term { name: "subject Pull legs", value: format!("{} per s ({} per device per day)", fmt_n(d * pull_legs_per_device_s(p)), fmt_n(pull_legs_per_device_s(p) * 86_400.0)), tag: "DERIVED (8e46165 runtime.rs BUNDLE_PULL_PLANES, 600 s timer) + MODEL (starts, writes, kicks)" },
@@ -3190,5 +3256,53 @@ mod tests {
         let r = report_markdown(&CostParams::calibrated());
         assert!(r.contains("Calibration") && r.contains("1M devices"));
         assert!(!r.contains("NaN"));
+    }
+
+    /// The relayed-media term reproduces the field calls it was measured on, and the derived
+    /// seat-link overheads sit where the wire arithmetic puts them.
+    #[test]
+    fn relayed_media_at_a_seat_matches_the_field_calls() {
+        let mut p = CostParams::calibrated();
+        // derived: video 2.30 below the measured 2.5; Opus 6.13
+        let v = video_wire_overhead_tcp_derived();
+        assert!((v - 2.30).abs() < 0.01 && v < p.get(C::VideoWireOverhead), "{v}");
+        let a = audio_wire_overhead_tcp_derived();
+        assert!((a - 6.13).abs() < 0.01 && (p.get(C::AudioWireOverhead) - a).abs() < 1e-12, "{a}");
+        // field call 2: 1.94 Mbit/s each way -> 9.71 in / 9.20 out at the seat
+        p.set(C::VideoCallBpsPerDirection, 1.94e6);
+        let mbit = seat_media_bytes_per_relayed_call(&p) * 8.0 / 1.0e6;
+        assert!((9.20..=9.71).contains(&mbit), "{mbit}");
+        // field call 1: 0.49 each way -> 2.49 in / 2.37 out
+        p.set(C::VideoCallBpsPerDirection, 0.49e6);
+        let mbit = seat_media_bytes_per_relayed_call(&p) * 8.0 / 1.0e6;
+        assert!((2.37..=2.49).contains(&mbit), "{mbit}");
+        // 2 Mbit/s each way: 10 Mbit/s in and 10 out, 9 GB an hour both ways
+        p.set(C::VideoCallBpsPerDirection, 2.0e6);
+        let gb_h = 2.0 * seat_media_bytes_per_relayed_call(&p) * 3600.0 / 1.0e9;
+        assert!((gb_h - 9.0).abs() < 1e-9, "{gb_h}");
+        // audio-only calls cost the Opus rate at its own overhead
+        p.set(C::CallVideoShare, 0.0);
+        let kbit = seat_media_bytes_per_relayed_call(&p) * 8.0 / 1.0e3;
+        assert!((kbit - 2.0 * 24.0 * a).abs() < 1e-6, "{kbit}");
+    }
+
+    /// Relayed media scales with the seat's devices, the relay share and the seat-forwarder
+    /// share, is zero with no calls, and leaves the control-plane egress alone.
+    #[test]
+    fn relayed_media_scales_with_calls_and_leaves_egress_alone() {
+        let p = CostParams::calibrated();
+        let sc = Scenario::v45(10_000.0);
+        let o = run(&p, &sc);
+        let want = 10_000.0 * 0.01 / 2.0 * 0.437;
+        assert!((o.relayed_calls - want).abs() < 1e-9, "{}", o.relayed_calls);
+        assert!((o.seat_media_bytes_per_s - want * seat_media_bytes_per_relayed_call(&p)).abs() < 1e-6);
+        let mut q = p.clone();
+        q.set(C::CallActiveDeviceShare, 0.0);
+        let z = run(&q, &sc);
+        assert_eq!(z.seat_media_bytes_per_s, 0.0);
+        assert_eq!(z.seat_egress_bytes_per_s, o.seat_egress_bytes_per_s);
+        q.set(C::CallActiveDeviceShare, 0.01);
+        q.set(C::CallSeatForwarderShare, 0.5);
+        assert!((run(&q, &sc).seat_media_bytes_per_s - 0.5 * o.seat_media_bytes_per_s).abs() < 1e-6);
     }
 }

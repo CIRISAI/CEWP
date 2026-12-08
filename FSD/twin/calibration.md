@@ -279,3 +279,46 @@ f73b918.
 `BS_TITLE[1]`, :1915–1917, :2485 (single `k45.knee` → interval from
 `calibration_view_knee`), :2486 (cache and budget built), :2487 (Global planes walk every key;
 TTL revalidates ≤256 reads a listing). No figure in `docs/*.html`.
+
+## 11. Relayed media at a seat (bandwidth, not CPU)
+
+Sections 1–9 size the control plane: `seat_egress_bytes_per_s` is idle rounds and Pulls alone.
+A seat that forwards calls also carries their media, and on 2026-12-08 that was measured
+(CIRISEdge#1107; `FSD/twin/media.md` §3.1). `capacity::run` now reports it beside the
+egress, never inside it:
+
+```
+relayed_calls        = devices at the seat × call_active_device_share / 2
+                       × call_relay_share × call_seat_forwarder_share
+per call, each way   = 2 × [v × video_call_bps × video_wire_overhead
+                            + (1 − v) × audio_call_bps × audio_wire_overhead] / 8   (bytes/s)
+seat_media_bytes_per_s = relayed_calls × per call        (in = out; in + out is twice this)
+```
+
+The 2 is the two ends of a two-party call: both streams arrive at the seat and both leave.
+`v` is `call_video_share`.
+
+| parameter | value | class | source |
+|---|---|---|---|
+| `video_wire_overhead` | 2.5 (interval 2.38–2.54) | MEASURED | interface bytes / payload at a seat relaying two video calls, TCP seat links: 2.54 / 2.42 (in / out) at 0.98 Mbit/s of payload, 2.51 / 2.38 at 3.87 Mbit/s; the same at both rates, so per packet. The payload includes the calls' audio |
+| `audio_wire_overhead` | 6.13 | DERIVED | (RNS packet 323 + HDLC escapes 2.5 + flags 2 + IPv4/TCP 40) / Opus 60 B; a floor (no TCP options, Ethernet header or ACKs). The same arithmetic gives 2.30 for a full video fragment against the measured 2.5 |
+| `video_call_bps_per_direction` | 524 kbit/s | MODEL | media.md §3.4, H.264 500 + Opus 24; the field calls ran 0.49 and 1.94 Mbit/s each way |
+| `audio_call_bps_per_direction` | 24 kbit/s | MODEL | Opus, media.md §3.4 |
+| `call_video_share` | 1 | MODEL | the sizing case: every relayed call carries video |
+| `call_active_device_share` | 0.01 | FRONTIER | devices in a call at the busy hour; no fleet number |
+| `call_relay_share` | 0.437 | MODEL | nat.md "Relay share", Expected regime, correlated (street p10–p90 0.31–0.88). A parameter, not a call into `reach`: the reach model counts pairs with no direct path but does not choose their forwarder |
+| `call_seat_forwarder_share` | 1 | FRONTIER | relayed calls forwarded by a seat rather than a home relay (CC 5.4.6); the field calls all went through the seat |
+
+Worked example, one relayed video call at 2 Mbit/s of payload each way: 2 × 2 × 2.5 =
+10 Mbit/s into the seat and 10 out, 2.5 MB/s, **4.5 GB an hour each way, 9.0 GB an hour in
+and out**. The same call audio-only (24 kbit/s each way): 2 × 24 × 6.13 = 294 kbit/s each way,
+0.26 GB an hour in and out. Field check: at 1.94 Mbit/s each way the formula gives 9.70 Mbit/s
+(measured in 9.71, out 9.20); at 0.49, 2.45 (measured 2.49 / 2.37). At the defaults a
+10,000-device seat carries 21.85 relayed calls at 2.62 Mbit/s each, 57.2 Mbit/s each way.
+
+Not modelled: the CPU of forwarding (the field seat went from a 1.5–3.7 % baseline to 5.8 %
+at 0.98 Mbit/s of payload and 19.8 % at 3.87, the field figure to fit once a second rate on
+another host exists), the seat's memory (RSS 143 → 172 MiB during the calls, back to 143
+after), rooms of more than two (the relay tree of media.md §3.3 sets the copies), and calls
+forwarded by home relays. Tests: `relayed_media_at_a_seat_matches_the_field_calls`,
+`relayed_media_scales_with_calls_and_leaves_egress_alone`.

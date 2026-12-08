@@ -1011,6 +1011,9 @@ mod tests {
                     spec.name,
                     // a kept-for-the-table ratio and exact counts read at the seat
                     "composer_per_refused_row" | "rev_plane_clears_per_hour" | "ior_plane_clears_per_hour" | "rev_non_empty_subjects" | "ior_non_empty_subjects"
+                    // seat bandwidth for relayed media: the CPU model never reads it; its
+                    // interval [2.38, 2.54] is in its source
+                    | "video_wire_overhead"
                 );
                 assert!(named || exempt, "{} is MEASURED and has no interval", spec.name);
             }

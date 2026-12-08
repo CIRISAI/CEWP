@@ -952,6 +952,12 @@ stated.
   relayed share × the household's copies × relay offering share, labelled as an inference in
   its ledger line. Owed: a per-device relayed-bytes counter in `reach/hooks.rs` or `micro.rs`,
   split by link class.
+  Partly filled 2026-12-08 for calls at a seat: `capacity::run` reports
+  `seat_media_bytes_per_s` (relayed two-party calls × 2 × payload × a MEASURED 2.5 wire
+  overhead for video, DERIVED 6.13 for Opus; `calibration.md` §11), which is what
+  `hosted.j_per_mb` multiplies for a seat forwarder. Still owed: bytes a home or phone forwards
+  (outside a call or inside one; `call_seat_forwarder_share` is FRONTIER at 1), the split by
+  link class, and any per-device counter; the seat figure is an aggregate, not a counter.
 * **Storage writes and byte-seconds held.** `durability.rs` has bytes held without time, so
   storage is not priced.
 * **The seat schedule's own signature operations.** Not counted. Only the act signs and
