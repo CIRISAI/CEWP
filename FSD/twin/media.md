@@ -57,23 +57,45 @@ LTE 1k, 100k, 1k, 300k [~0.40 %]. Relay policy per CC 5.4.6 item 1 (edge
 
 ## 3. The call, derived from edge v45
 
-### 3.1 Wire (all DERIVED)
+### 3.1 Wire (DERIVED from edge v47.2.1, one MEASURED row)
 
 | quantity | value | source |
 |---|---|---|
 | RNS MTU | 500 B | leviculum `constants.rs` `MTU` |
 | link MDU | 431 B | leviculum `link/mod.rs` `compute_link_mdu`: ⌊(500 − 1 − 19 − 48)/16⌋·16 − 1 |
 | datagram payload | 427 B | leviculum `link_datagram_mdu` = MDU − `DATAGRAM_HEADER_LEN` 4 |
-| media limit | 402 B | edge `reticulum.rs` `link_datagram_message_limit` = 427 − `SEAL_OVERHEAD` 25 (`link_seal.rs`: 9 + 16) |
-| frame budget | 246 B | edge `av_call.rs` `LegInfo::frame_budget` = 402 − `AV_CHUNK_WIRE_OVERHEAD` 84 (`realtime_av.rs`: 48 + 4 + 2·16) − `CHUNK_TRAILER_LEN` 72 (`av_chunk_auth.rs`: 8 + 64) |
-| fragment payload | 238 B | edge `av_call/frame.rs` `split`: budget − `FRAGMENT_MARKER_LEN` 8 |
+| media limit (chunk plaintext) | 401 B | edge `call/wire.rs` `BASE_CHUNK_PLAINTEXT` (= `mesh/media.rs` `BASE_PLAINTEXT`) = 427 − `SEAL_FRAME_OVERHEAD` 26 (`mesh/seal.rs`, from ciris-crypto `transit::SEAL_OVERHEAD`: header 10 = version 1 + phase 1 + counter 8, tag 16) |
+| frame budget | 245 B | edge `call/wire.rs` `BASE_FRAME_BUDGET` = 401 − `CHUNK_OVERHEAD` 156 (`HEADER_LEN` 52 + 2 · `TAG_LEN` 16 + `TRAILER_LEN` 72 = source_ms 8 + Ed25519 64) |
+| fragment payload | 237 B | edge `call/fragment.rs` `split`: budget − `FRAGMENT_MARKER_LEN` 8 |
 | RNS packet of a full chunk | 499 B | header 19 + token (IV 16 + PKCS7 ⌈(431+1)/16⌉·16 + HMAC 32) |
 | on the wire with IPv4/UDP | 527 B | + 28 (MODEL: IPv4) |
-| fragment cap | 4096 fragments, 1 MiB | `frame.rs` `MAX_FRAME_FRAGMENTS`, `MAX_FRAME_BYTES` (at 238 B a frame over 974,848 B is refused) |
+| on a TCP seat link | ~545 B | 499 + IPv4/TCP 40 + HDLC flags 2 + HDLC escapes ~3.9 (2/256 of random bytes) (DERIVED arithmetic; no TCP options, no Ethernet header, no ACKs) |
+| fragment cap | 4096 fragments, 1 MiB | `fragment.rs` `MAX_FRAME_FRAGMENTS`, `MAX_FRAME_BYTES` (at 237 B a frame over 970,752 B is refused) |
+| **MEASURED** on-wire / payload, relayed call at a seat | **2.38–2.54×** (39–42 %) | 2026-12-08, one serve seat, edge v47.2.1, two two-party video calls relayed through the seat (direct links off on both nodes, every leg `Forwarded{hops:2}`, 0.0 % loss): payload 0.98 Mbit/s through the seat → interface in 2.49 / out 2.37 Mbit/s (2.54× / 2.42×); payload 3.87 Mbit/s → in 9.71 / out 9.20 (2.51× / 2.38×). The same ratio at both rates: the overhead is per packet. CIRISEdge#1107 |
 
-So at the base MTU a full video datagram carries 238 B of codec payload in 527 B on the wire
-(45 %); a 60 B Opus frame (24 kbit/s, 20 ms) rides a 351 B datagram (17 %): 24 kbit/s of
-audio is ~140 kbit/s per copy on the uplink.
+Edge cuts every chunk at the base budget whatever the path (`mesh/media.rs` rule R4, "never at
+the current link's limit"), so a relay forwards a chunk unchanged onto any link. The twin's
+`frame_budget(mtu)` still computes a budget for a probed MTU (1,141 B at 1,400); that is now a
+counterfactual edge does not send (§8 item 6, §11, §13).
+
+So at the base MTU a full video datagram carries 237 B of codec payload in 527 B on a UDP
+path (45.0 %, 2.22×); a 60 B Opus frame (24 kbit/s, 20 ms; no marker) rides a 323 B RNS
+packet, 351 B on UDP (17.1 %, 5.85×): 24 kbit/s of audio is ~140 kbit/s per copy on the
+uplink. On a TCP seat link the same packets are ~545 B (43.5 %, 2.30×) and ~368 B
+(16.3 %, 6.13×).
+
+**MODEL against MEASURED.** The derived TCP figure (2.30×) is below the measured 2.38–2.54×.
+The rest is per packet and plausibly (inference, not decomposed by any measurement): TCP
+timestamps (12 B, on by default on Linux), the Ethernet header if the interface counter
+includes it (14 B), ACKs for the reverse stream counted on the same interface (a ~66 B ACK per
+one or two data segments), the last fragment of each frame carrying less than 237 B behind a
+full packet's ~308 B of overhead, and the call's audio packets at ~6×. 545 + 12 + 14 = 571 B
+is 2.41×, and half an ACK more is ~2.55×, which brackets the measurement. TCP may also pack
+several frames into one segment, which lowers the per-packet IP/TCP cost; the measured ratio
+is the number to size with. The access-link model (§2) stays UDP; the measured ratio applies to
+a seat (or any forwarder) reached over TCP. Interface in exceeds out by 4–5 % at both rates;
+that is not explained. The seat's RSS rose 143 → 172 MiB during the calls and returned to 143.
+Seat sizing for relayed media: `FSD/twin/calibration.md` §11.
 
 ### 3.2 What edge does with a chunk (DERIVED)
 
@@ -81,7 +103,7 @@ audio is ~140 kbit/s per copy on the uplink.
   local refusal is the interface gate (`PacingDelay` from `next_slot_ms_for_interface`), whose
   turnaround defaults to 0 (`traits.rs` `frame_turnaround_ms`) and no leviculum-std interface
   overrides it, so on a UDP interface a datagram is never refused locally.
-- One Ed25519 signature per chunk (`av_chunk_auth.rs` trailer), verified by every relay before
+- One Ed25519 signature per chunk (edge `call/wire.rs` trailer, `call/auth.rs`; v45 `av_chunk_auth.rs`), verified by every relay before
   it forwards and by every receiver (`av_call.rs` module doc). The engine runs one CPU queue
   per node for signing and verifying; media older than `MEDIA_STALE_BUDGET` (800 ms) in that
   queue is dropped.
@@ -89,7 +111,7 @@ audio is ~140 kbit/s per copy on the uplink.
   `ReorderWindow` releases in `chunk_seq` order, waits for a gap up to
   `clamp(2·gap_ewma, 40, 400) ms` (prior 50 ms, fast attack / slow decay from duplicate copies),
   then skips it. A frame is released only whole (`FrameRefusal::Incomplete`).
-- Video class `0x04` (`realtime_av.rs` `CODEC_TEMPORAL_LAYERED`, H.264): one spatial layer,
+- Video class `0x04` (edge `call/types.rs` `CodecClass::TemporalLayered`; v45 `realtime_av.rs` `CODEC_TEMPORAL_LAYERED`; H.264): one spatial layer,
   temporal layers t0 (base) and higher. There is no simulcast and no keyframe request in
   edge v45; a lost base frame is "a freeze until the next keyframe" (`av_call.rs`
   `frames_lost_by_layer`).
@@ -198,6 +220,10 @@ would drop in behind `AccessProfile` / `CellModel` / `GeParams`.
 
 ## 8. Findings (`cewp-cli media 5`: MODEL output, 5 seeds, p50/p95/p99 over sessions)
 
+These runs (and §11–§13) used the v45 wire: a 25 B seal and a 246 B frame budget. They were
+not re-run at 245 B. At the mean frame sizes of §3.4 the fragment counts (IDR 130, t0 17, t1 12)
+are the same at 237 B a fragment, so the outputs should move within seed noise (not checked).
+
 Conditions: `quiet` = no household traffic, `busy` = household traffic on; `fifo` / `codel`
 = queue discipline; `#975` = the delivery-report counterfactual. Every run conserved bytes per
 link and packets per ledger.
@@ -229,7 +255,9 @@ link and packets per ledger.
 5. **The warm standby is expensive.** Standby = audio + base = 0.69 of a stream at this GOP;
    relaying standbys overloads 6 Mbit/s Wi-Fi uplinks. call4 without standbys: audio missing
    p50 434 → 17 permille, chunk loss p95 435 → 118.
-6. **MTU is the largest single lever.** RNS MTU 1400 (frame budget 1142 B): IDR 28 fragments,
+6. **MTU is the largest single lever** (a counterfactual since edge cuts at the base budget on
+   every path, §3.1). RNS MTU 1400 (frame budget 1142 B at the run, 1141 B with the 26 B seal):
+   IDR 28 fragments,
    call4 freeze p50 39 → 9 s/min, IDR loss p50 357 → 35, layer windows at request p50 428 →
    910 permille.
 7. **CoDel trades IDRs for latency.** call4: g2g p95 1175 → 563 ms, audio latency p95
@@ -241,9 +269,11 @@ link and packets per ledger.
    departed publisher's relays kept stale legs and their later departures were counted as
    recoveries of a dead stream, which gave 47 departures and 10 never resumed.) Unloaded,
    the tested bound holds (§5).
-9. **Wire efficiency at the base MTU**: video 238/527 B (45 %), Opus 60/351 B (17 %); a
-   24 kbit/s voice copy is ~140 kbit/s on the uplink. A frame over 974,848 B (4096 × 238) is
-   refused at the base MTU although `MAX_FRAME_BYTES` is 1 MiB.
+9. **Wire efficiency at the base MTU** (edge v47.2.1 wire, §3.1): video 237/527 B on UDP
+   (45.0 %, 2.22×), 237/~545 B on a TCP seat link (43.5 %, 2.30×), MEASURED 2.38–2.54× at a
+   seat relaying two video calls (39–42 %); Opus 60/351 B on UDP (17.1 %, 5.85×), 60/~368 B on
+   TCP (16.3 %, 6.13×); a 24 kbit/s voice copy is ~140 kbit/s on the uplink. A frame over
+   970,752 B (4096 × 237) is refused at the base MTU although `MAX_FRAME_BYTES` is 1 MiB.
 
 Inferences from code reading the engine reproduces but that edge tests should confirm: the
 reorder window waits a full window at every `chunk_seq` gap a layer cap or a standby leg
@@ -265,10 +295,10 @@ participant-hour (`energy_lines`).
 | own / relay tx bytes and copies | a media copy leaving the uplink (lost on the medium or not); relay = another publisher's stream |
 | media rx bytes, copies, duplicates | a copy arriving whole over the downlink; duplicate = a chunk already held (primary and standby both sending) |
 | household tx / rx bytes | background TCP segments on the same links (contention on only) |
-| signs | one Ed25519 per published chunk (`av_chunk_auth.rs`) |
+| signs | one Ed25519 per published chunk (edge `call/auth.rs`; v45 `av_chunk_auth.rs`) |
 | verifies | one per copy reaching the CPU, at every relay and receiver (copies dropped stale are not verified) |
 | inner seals / opens | epoch-key AEAD once per chunk at the publisher; opened once per unique chunk at a node that plays the stream (`realtime_av.rs` "inner-once / outer-N"; that a non-playing relay never opens the inner layer is an inference) |
-| hop seal / open copies and bytes | per copy, three encryptions: the per-link outer AEAD (`seal_av_outer`), the E1 link seal (`link_seal.rs`), the RNS link token; bytes = each layer's output (plain + 84; + 72 + 25; + 4) |
+| hop seal / open copies and bytes | per copy, three encryptions: the per-link outer AEAD (edge `call/inner.rs` `seal_hop`; v45 `seal_av_outer`), the E1 link seal (`mesh/seal.rs`; v45 `link_seal.rs`), the RNS link token; bytes = each layer's output (plain + 84; + 72 + 26; + 4) |
 | cpu busy | sign + verify time |
 | up / down busy, wakes, idle-gap histogram | link transmit time counted when a packet goes on the wire; a wake = idle to busy; the gap before each wake in buckets < 10 ms, < 100 ms, < 1 s, < 10 s, >= 10 s (or first), so a radio tail can be priced later without a re-run |
 | present | join to leave or the run's end |
@@ -312,8 +342,10 @@ set does not line up with this one.
 Asked when v45.0.0 was weighed to ship calls limited to two people. One publisher each way,
 audio and video, no relay tree, no warm standby, household traffic on (and off, for scale).
 Four conditions: a laptop and a phone on home Wi-Fi, or a laptop on Wi-Fi and a phone on LTE;
-each either punched direct at a probed MTU of 1,400 (frame budget 1,142 B; MODEL that the path
-probes that high) or through a hosted relay at the base MTU (246 B). The relay is a third
+each either punched direct at a probed MTU of 1,400 (frame budget 1,142 B at the run, 1,141 B
+with the 26 B seal; MODEL that the path
+probes that high; edge v47 cuts at the base budget on every path, so this arm is now a
+counterfactual) or through a hosted relay at the base MTU (246 B at the run; 245 B now). The relay is a third
 node (`SERVER_RELAY`, 1 Gbit/s, 20 ms buffers, no loss; MODEL) that both members must use.
 The model's relay verifies each chunk where an RNS transport hop would not; at 60 us per
 verify on that host it is never the bottleneck.

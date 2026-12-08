@@ -944,7 +944,7 @@ US 2022-24 only.
 | acts signed / copies received per person-hour; content wake-ups per phone-hour | `people_hooks::energy`, Poisson, 2,000-person stand-in, 1 day | 7.51 / 158.9; 93.2 |
 | relayed share of pairs: fixed / phone Wi-Fi / phone cellular; NAT mappings held per phone | `reach::hooks::energy_counters` | 0.254 / 0.213 / 0.517; 0.77 |
 | ASes, IXPs, long-haul km (read, not priced) | `netgraph` stand-in | same-metro 3.00, 0.35, 0; peer 3.94, 0.17, 9,781; to DC 2.83, 0.72, 1,711 |
-| call MB per participant-hour: own / forwarded / rx (fixed; Wi-Fi; cellular); chunk sig ops | `media::energy_by_class(scenario_call4)` | 1,680 / 1,892 / 2,137; 1,274 / 788 / 2,266; 1,362 / 0 / 2,257; ~5.5 M to 5.8 M |
+| call MB per participant-hour: own / forwarded / rx (fixed; Wi-Fi; cellular); chunk sig ops | `media::energy_by_class(scenario_call4)` | 1,687 / 1,880 / 2,093; 1,261 / 786 / 2,212; 1,236 / 0 / 2,290; ~5.4 M to 5.9 M |
 
 **Missing counters.** None of these is invented. Each is either estimated or left unpriced, as
 stated.
