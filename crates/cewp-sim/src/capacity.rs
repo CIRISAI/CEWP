@@ -375,8 +375,11 @@ cost_params! {
     AudioCallBpsPerDirection = "audio_call_bps_per_direction", 24_000.0, Model, "media payload one end of an audio-only call sends: Opus 24 kbit/s (media.md 3.4)";
     CallVideoShare = "call_video_share", 1.0, Model, "share of relayed calls that carry video; 1 is the sizing case";
     CallActiveDeviceShare = "call_active_device_share", 0.01, Frontier, "share of a seat's devices in a two-party call at the busy hour; no fleet number; an explicit axis";
-    CallRelayShare = "call_relay_share", 0.119, Model, "share of call pairs with no direct path: the reach model's relay share of pairs at the Expected regime, correlated, 256 metros, under the per-pairing punch rates (nat.md section 4: 0.119, metro p10-p90 0.06-0.20, street p10-p90 0.004-0.37; 0.437 under the earlier single 0.90 rate and no port prediction, the upper bound while the allocation-only rule is unchecked against filtering); the reach model does not choose the forwarder, so it is not called from here; re-read it when nat.md changes";
-    CallSeatForwarderShare = "call_seat_forwarder_share", 1.0, Frontier, "share of relayed calls whose forwarder is a seat rather than a home relay (CC 5.4.6); the field calls all forwarded through the seat; no fleet split";
+    CallRelayShare = "call_relay_share", 0.293, Model, "share of call pairs with no direct path: the reach model's relay share of pairs at the Expected regime, correlated, 256 metros, with punch rates from leviculum's per-pair table (nat.md section 4: 0.293, metro p10-p90 0.16-0.46, street p10-p90 0.085-0.73; 0.437 under the earlier single 0.90 rate and no port prediction); the reach model does not choose the forwarder, so it is not called from here; re-read it when nat.md changes";
+    CallEndHomeNodeShare = "call_end_home_node_share", 0.5, Frontier, "share of call ends whose owner runs a long-lived owned node (a home node or server) that is up at the busy hour; each offers relay by default (CC 5.4.6, transport::relay_offered_by_default); no fleet number";
+    CallForwarderReachShare = "call_forwarder_reach_share", 0.40, Model, "share of those long-lived nodes reachable from both ends of a relayed pair: reach_home_share at the Expected regime (public or punchable IPv4 home router; reach.rs, pinned equal by a test). A punchable home is EIM, and leviculum's pair table has no no-path cell with an EIM end, so it reaches both hard ends";
+    CallForwarderCandidates = "call_forwarder_candidates", 2.0, Frontier, "long-lived nodes a relayed pair can ask to forward: 2 = the two ends' own nodes, the smallest set; family nodes and other offering peers raise it";
+    CallSeatOnly = "call_seat_only", 0.0, Derived, "1 = every relayed call forwards through the seat (the field case: the 2026-12-08 calls had no other relay); the worst case. 0 = the seat is the relay of last resort and forwards only the residue no long-lived peer takes (CC 5.4.6)";
 }
 
 /// Number of cost parameters.
@@ -423,11 +426,28 @@ pub fn seat_media_bytes_per_relayed_call(p: &CostParams) -> f64 {
     2.0 * (v * video + (1.0 - v) * audio) / 8.0
 }
 
+/// Share of relayed calls the seat forwards. The seat is the relay of last resort: a pair
+/// first asks its long-lived peers, each present with `call_end_home_node_share`, offering
+/// relay by default ([`crate::transport::relay_offered_by_default`] for a home node) and
+/// reachable from both ends with `call_forwarder_reach_share`, so the seat keeps
+/// (1 - h x offered x reach)^k. Phones are not counted: they offer only while charging on
+/// unmetered Wi-Fi and are not long-lived, so the residue is an upper bound. `call_seat_only`
+/// = 1 gives the field case, 1.
+#[must_use]
+pub fn seat_forwarder_share(p: &CostParams) -> f64 {
+    if p.get(C::CallSeatOnly) >= 0.5 {
+        return 1.0;
+    }
+    let offered = f64::from(u8::from(crate::transport::relay_offered_by_default(crate::transport::BudgetClass::Home, false, false)));
+    let per = (p.get(C::CallEndHomeNodeShare) * offered * p.get(C::CallForwarderReachShare)).clamp(0.0, 1.0);
+    (1.0 - per).powf(p.get(C::CallForwarderCandidates).max(0.0))
+}
+
 /// Relayed two-party calls through one seat serving `devices`: devices in a call / 2, times
-/// the share with no direct path, times the share a seat (not a home) forwards.
+/// the share with no direct path, times the share the seat forwards ([`seat_forwarder_share`]).
 #[must_use]
 pub fn relayed_calls_at_seat(p: &CostParams, devices: f64) -> f64 {
-    devices * p.get(C::CallActiveDeviceShare) / 2.0 * p.get(C::CallRelayShare) * p.get(C::CallSeatForwarderShare)
+    devices * p.get(C::CallActiveDeviceShare) / 2.0 * p.get(C::CallRelayShare) * seat_forwarder_share(p)
 }
 
 /// The cost parameters.
@@ -2555,7 +2575,7 @@ pub fn million_terms(p: &CostParams, read: ReadSet) -> Vec<Term> {
         Term { name: "seat CPU total", value: format!("{} cores of {} (rho {:.1})", fmt_n(o.seat_load.cpu_cores), fmt_n(p.get(C::SeatCores)), o.seat_load.rho), tag: "sum" },
         Term { name: "sweep permits", value: format!("rho {:.2}", o.seat_load.rho_permit), tag: "DERIVED" },
         Term { name: "seat egress", value: format!("{} Mbit/s", fmt_n(o.seat_egress_bytes_per_s * 8.0 / 1.0e6)), tag: "DERIVED (ref bytes) / MODEL (refs per Pull)" },
-        Term { name: "relayed media at the seat", value: format!("{} relayed calls, {} Mbit/s in and {} out ({} GB/h per relayed call, both ways)", fmt_n(o.relayed_calls), fmt_n(o.seat_media_bytes_per_s * 8.0 / 1.0e6), fmt_n(o.seat_media_bytes_per_s * 8.0 / 1.0e6), fmt_n(2.0 * seat_media_bytes_per_relayed_call(p) * 3600.0 / 1.0e9)), tag: "MEASURED (wire overhead) x MODEL (bitrate, relay share) x FRONTIER (calls per device, seat forwarder share)" },
+        Term { name: "relayed media at the seat", value: format!("{} relayed calls, {} Mbit/s in and {} out ({} GB/h per relayed call, both ways)", fmt_n(o.relayed_calls), fmt_n(o.seat_media_bytes_per_s * 8.0 / 1.0e6), fmt_n(o.seat_media_bytes_per_s * 8.0 / 1.0e6), fmt_n(2.0 * seat_media_bytes_per_relayed_call(p) * 3600.0 / 1.0e9)), tag: "MEASURED (wire overhead) x MODEL (bitrate, relay share) x FRONTIER (calls per device, home nodes per call end, forwarder candidates: the seat as last resort)" },
         Term { name: "device links at the seat", value: format!("{} (cap {})", fmt_n(o.seat_links), fmt_n(p.get(C::LiveLinkCap))), tag: "PROVISIONAL cap" },
         Term { name: "shaped device links at the seat", value: format!("8 of {} (the rest run unshaped on the same homing link)", fmt_n(o.seat_links)), tag: "SOURCED (edge link_shaping.rs:751 NODE_CAP_LINKS; seat class is seat to seat only, :2867)" },
         Term { name: "subject Pull legs", value: format!("{} per s ({} per device per day)", fmt_n(d * pull_legs_per_device_s(p)), fmt_n(pull_legs_per_device_s(p) * 86_400.0)), tag: "DERIVED (8e46165 runtime.rs BUNDLE_PULL_PLANES, 600 s timer) + MODEL (starts, writes, kicks)" },
@@ -3293,7 +3313,7 @@ mod tests {
         let p = CostParams::calibrated();
         let sc = Scenario::v45(10_000.0);
         let o = run(&p, &sc);
-        let want = 10_000.0 * 0.01 / 2.0 * p.get(C::CallRelayShare);
+        let want = 10_000.0 * 0.01 / 2.0 * p.get(C::CallRelayShare) * seat_forwarder_share(&p);
         assert!((o.relayed_calls - want).abs() < 1e-9, "{}", o.relayed_calls);
         assert!((o.seat_media_bytes_per_s - want * seat_media_bytes_per_relayed_call(&p)).abs() < 1e-6);
         let mut q = p.clone();
@@ -3302,7 +3322,26 @@ mod tests {
         assert_eq!(z.seat_media_bytes_per_s, 0.0);
         assert_eq!(z.seat_egress_bytes_per_s, o.seat_egress_bytes_per_s);
         q.set(C::CallActiveDeviceShare, 0.01);
-        q.set(C::CallSeatForwarderShare, 0.5);
-        assert!((run(&q, &sc).seat_media_bytes_per_s - 0.5 * o.seat_media_bytes_per_s).abs() < 1e-6);
+        q.set(C::CallSeatOnly, 1.0);
+        let worst = run(&q, &sc).seat_media_bytes_per_s;
+        assert!((worst * seat_forwarder_share(&p) - o.seat_media_bytes_per_s).abs() < 1e-6);
+    }
+
+    /// The seat is the relay of last resort: it keeps the residue no long-lived peer takes,
+    /// 0.64 at the defaults, 1 in the field case, and less as pairs know more peers.
+    #[test]
+    fn the_seat_forwards_only_the_residue() {
+        let p = CostParams::calibrated();
+        assert!((seat_forwarder_share(&p) - 0.64).abs() < 1e-12, "{}", seat_forwarder_share(&p));
+        let reach = crate::reach::ReachParams::default();
+        assert_eq!(p.get(C::CallForwarderReachShare), reach.get(crate::reach::R::ReachHomeShare));
+        let mut q = p.clone();
+        q.set(C::CallSeatOnly, 1.0);
+        assert_eq!(seat_forwarder_share(&q), 1.0);
+        q.set(C::CallSeatOnly, 0.0);
+        q.set(C::CallForwarderCandidates, 10.0);
+        assert!(seat_forwarder_share(&q) < 0.11);
+        q.set(C::CallEndHomeNodeShare, 0.0);
+        assert_eq!(seat_forwarder_share(&q), 1.0);
     }
 }

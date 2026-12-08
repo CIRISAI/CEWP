@@ -289,7 +289,10 @@ egress, never inside it:
 
 ```
 relayed_calls        = devices at the seat × call_active_device_share / 2
-                       × call_relay_share × call_seat_forwarder_share
+                       × call_relay_share × seat_forwarder_share
+seat_forwarder_share = 1 if call_seat_only, else
+                       (1 − call_end_home_node_share × offered × call_forwarder_reach_share)
+                         ^ call_forwarder_candidates
 per call, each way   = 2 × [v × video_call_bps × video_wire_overhead
                             + (1 − v) × audio_call_bps × audio_wire_overhead] / 8   (bytes/s)
 seat_media_bytes_per_s = relayed_calls × per call        (in = out; in + out is twice this)
@@ -297,6 +300,18 @@ seat_media_bytes_per_s = relayed_calls × per call        (in = out; in + out is
 
 The 2 is the two ends of a two-party call: both streams arrive at the seat and both leave.
 `v` is `call_video_share`.
+
+**The seat is the relay of last resort** (CC 5.4.6). Any owned node offers relay by default
+(`transport::relay_offered_by_default`: every home node and server; a phone only while
+charging on unmetered Wi-Fi), and a canonical is meant to shed its users onto other long-lived
+peers. So a relayed pair first asks its long-lived peers; the seat forwards only the residue.
+Each of `call_forwarder_candidates` peers is there with `call_end_home_node_share`, offers
+(`offered` = 1 for a home node) and is reachable from both hard ends with
+`call_forwarder_reach_share`, the household reach share (public or punchable home; a punchable
+home is EIM, and leviculum's pair table has no no-path cell with an EIM end). Phones are not
+counted (not long-lived), so the residue is an upper bound. At the defaults the seat forwards
+(1 − 0.5 × 0.40)² = **0.64** of relayed calls. The field calls forwarded through the seat only
+because that test had no other relay: `call_seat_only` = 1 is that case, the worst case.
 
 | parameter | value | class | source |
 |---|---|---|---|
@@ -306,20 +321,45 @@ The 2 is the two ends of a two-party call: both streams arrive at the seat and b
 | `audio_call_bps_per_direction` | 24 kbit/s | MODEL | Opus, media.md §3.4 |
 | `call_video_share` | 1 | MODEL | the sizing case: every relayed call carries video |
 | `call_active_device_share` | 0.01 | FRONTIER | devices in a call at the busy hour; no fleet number |
-| `call_relay_share` | 0.119 | MODEL | nat.md §4 "Relay share", Expected regime, correlated, under the per-pairing punch rates (street p10–p90 0.004–0.37); 0.437 under the earlier rule, the upper bound until the allocation-only rule is checked against filtering. A parameter, not a call into `reach`: the reach model counts pairs with no direct path but does not choose their forwarder |
-| `call_seat_forwarder_share` | 1 | FRONTIER | relayed calls forwarded by a seat rather than a home relay (CC 5.4.6); the field calls all went through the seat |
+| `call_relay_share` | 0.293 | MODEL | nat.md §4 "Relay share", Expected regime, correlated, with punch rates from leviculum's per-pair table (metro p10–p90 0.16–0.46, street 0.085–0.73); 0.437 under the earlier single 0.90 rate. A parameter, not a call into `reach`: the reach model counts pairs with no direct path but does not choose their forwarder |
+| `call_end_home_node_share` | 0.5 | FRONTIER | call ends whose owner runs a long-lived owned node up at the busy hour; no fleet number |
+| `call_forwarder_reach_share` | 0.40 | MODEL | `reach_home_share` at Expected (pinned equal by a test) |
+| `call_forwarder_candidates` | 2 | FRONTIER | long-lived peers a relayed pair can ask; 2 = the two ends' own nodes, the smallest set |
+| `call_seat_only` | 0 | DERIVED | 1 = every relayed call through the seat (the field case, the worst case) |
 
 Worked example, one relayed video call at 2 Mbit/s of payload each way: 2 × 2 × 2.5 =
 10 Mbit/s into the seat and 10 out, 2.5 MB/s, **4.5 GB an hour each way, 9.0 GB an hour in
 and out**. The same call audio-only (24 kbit/s each way): 2 × 24 × 6.13 = 294 kbit/s each way,
 0.26 GB an hour in and out. Field check: at 1.94 Mbit/s each way the formula gives 9.70 Mbit/s
 (measured in 9.71, out 9.20); at 0.49, 2.45 (measured 2.49 / 2.37). At the defaults a
-10,000-device seat carries 5.95 relayed calls at 2.62 Mbit/s each, 15.6 Mbit/s each way (21.85
-calls and 57.2 Mbit/s at the earlier rule's 0.437).
+10,000-device seat carries 9.38 relayed calls at 2.62 Mbit/s each, **24.6 Mbit/s each way**,
+the seat as last resort (0.64 of the 14.65 relayed calls); with the seat the only forwarder (the
+field case) 14.65 calls and 38.4 Mbit/s each way.
+
+**Seats needed (v45 calibration; the v47.2.1 field numbers are not folded in).**
+`seat_calibration::seats_needed` reads devices per seat off the v45.0.0 knee interval at
+`key_publish_set_growth` g = 0, 0.25 and 1, inverts it to seats per million devices, and puts the
+busy-hour relayed-call bandwidth one seat of that size forwards beside it, last resort and seat
+only. `capacity_sweep` prints it after the growth table. Field anchors, noted and not fitted
+(canonical seat, edge v47.2.1, 2026-12-08): 11.7 % of a core over the first hour (0.6.5 was
+189 %), 1.7 % idle with dial=never, 24 % while serving 4,606 rows.
+
+| key_publish_set growth g (FRONTIER) | devices per seat (MODEL, interval) | seats per million devices | relayed calls at the seat | seat media, Mbit/s each way (seat last resort) | seat media, Mbit/s each way (seat only, field case) |
+|---|---|---|---|---|---|
+| 0 | 14,253 to 75,879 | 13.2 to 70.2 | 13.4 to 71.1 | 35.0 to 186.4 | 54.7 to 291.2 |
+| 0.25 | 7,961 to 24,430 | 40.9 to 125.6 | 7.464 to 22.9 | 19.6 to 60.0 | 30.6 to 93.8 |
+| 1 | 4,882 to 13,723 | 72.9 to 204.8 | 4.577 to 12.9 | 12.0 to 33.7 | 18.7 to 52.7 |
+
+Read across: at g = 0.25 one seat holds 8,000 to 24,000 devices (41 to 126 seats per million),
+and at the busy hour it forwards 20 to 60 Mbit/s of relayed calls each way as the last resort,
+31 to 94 if it is the only forwarder. The bandwidth scales with the knee, so per device it is
+fixed: 2.5 kbit/s each way at the busy hour (3.8 seat only). Which binds first, the CPU knee or
+the seat's link, depends on the link, not on the twin.
 
 Not modelled: the CPU of forwarding (the field seat went from a 1.5–3.7 % baseline to 5.8 %
 at 0.98 Mbit/s of payload and 19.8 % at 3.87, the field figure to fit once a second rate on
 another host exists), the seat's memory (RSS 143 → 172 MiB during the calls, back to 143
-after), rooms of more than two (the relay tree of media.md §3.3 sets the copies), and calls
-forwarded by home relays. Tests: `relayed_media_at_a_seat_matches_the_field_calls`,
-`relayed_media_scales_with_calls_and_leaves_egress_alone`.
+after), rooms of more than two (the relay tree of media.md §3.3 sets the copies), and the bytes a home
+relay carries for the calls it takes. Tests: `relayed_media_at_a_seat_matches_the_field_calls`,
+`relayed_media_scales_with_calls_and_leaves_egress_alone`, `the_seat_forwards_only_the_residue`,
+`seats_needed_reads_off_the_knee`.
