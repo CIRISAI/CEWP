@@ -64,8 +64,8 @@ pub struct Stats {
     /// Per-street community relay share.
     pub street: Dist,
     /// Weighted mechanism mix, [`Mechanism::ALL`] order (Relay = no mechanism at all; a punch
-    /// mechanism still fails with `1 - punch_success_share`).
-    pub mechanism: [f64; 7],
+    /// mechanism still fails with one minus its per-pairing rate).
+    pub mechanism: [f64; super::MECHANISMS],
     /// Mean direct probability of room-peer pairs not on one LAN (family and community), by
     /// device pair: [home x home, phone x home, phone x phone]. Home = the household's fixed
     /// endpoint; phone = on Wi-Fi or a carrier.
@@ -86,7 +86,7 @@ pub struct Stats {
 pub fn stats(m: &ReachModel, seed: u64) -> Stats {
     let shape = WorldShape::default();
     let mut relay = Vec::with_capacity(METROS);
-    let mut mechanism = [0.0; 7];
+    let mut mechanism = [0.0; super::MECHANISMS];
     let (mut dp, mut dn) = ([0.0; 3], [0u64; 3]);
     let (mut homes, mut v4p, mut cap, mut v6, mut open) = (0u64, 0u64, 0u64, 0u64, 0u64);
     for i in 0..METROS {
@@ -244,7 +244,8 @@ mod tests {
         let m = ReachModel::default_model();
         let nb = m.network(1, crate::reach::AccessNet { id: 1, tech: crate::reach::AccessTech::Cable, region: crate::reach::RegionClass::V4Rich });
         let mut e = m.home(1, &nb, 1);
-        e.nat = Some(NatBox { mapping, filtering: Filtering::Apdf, hairpin: false });
+        // a non-EIM end here is a random allocator: the hard case no prediction reaches
+        e.nat = Some(NatBox { mapping, filtering: Filtering::Apdf, hairpin: false, random_alloc: mapping != Mapping::Eim });
         e.cgnat = false;
         e.double_nat = false;
         e.port_forward = false;

@@ -6,14 +6,19 @@
 //! traffic, Wi-Fi airtime, cellular variation, Gilbert-Elliott loss, and a stated queue
 //! discipline. The engine is discrete-event over integer microseconds and bytes, seeded.
 //!
+//! The wire constants (seal, chunk header, tags, trailer, fragment marker) were re-read at edge
+//! v47.2.1 (`call/wire.rs`, `call/fragment.rs`, `mesh/media.rs`, `mesh/seal.rs`, unchanged to
+//! v47.2.2): seal 26 B, chunk plaintext 401 B, frame budget 245 B. The controller citations
+//! (`av_call.rs`, `av_call/alm.rs`, `realtime_av_alm/...`) are still v45's file names.
+//!
 //! What runs, per packet:
 //!
 //! 1. A publisher captures an Opus audio frame every 20 ms and an H.264 frame at `fps`, on two
-//!    temporal layers (class `0x04`, `realtime_av.rs` `CODEC_TEMPORAL_LAYERED`: one spatial
+//!    temporal layers (class `0x04`, edge `call/types.rs` `CodecClass::TemporalLayered`: one spatial
 //!    layer; t0 = base, t1 = enhancement). A frame larger than the frame budget is split into
-//!    marked fragments (`av_call/frame.rs` `split`), each its own chunk with its own `chunk_seq`;
-//!    audio and video share one `chunk_seq` per stream (`frame.rs` module doc).
-//! 2. Each chunk is signed once on the publisher's CPU (`av_chunk_auth.rs`, one Ed25519 per
+//!    marked fragments (`call/fragment.rs` `split`), each its own chunk with its own `chunk_seq`;
+//!    audio and video share one `chunk_seq` per stream (`fragment.rs` module doc).
+//! 2. Each chunk is signed once on the publisher's CPU (`call/auth.rs`, one Ed25519 per
 //!    chunk), then copied to every admitted child as an unreliable datagram (leviculum#102;
 //!    `send_unordered`: "no window, no proof, no retransmit").
 //! 3. A copy crosses the sender's uplink queue, the core (a propagation delay), and the
@@ -96,17 +101,20 @@ pub const RNS_AES_BLOCK: u32 = 16;
 pub const RNS_IFAC_MIN: u32 = 1;
 /// leviculum-core `link/datagram.rs` `DATAGRAM_HEADER_LEN` (the sequence number).
 pub const DATAGRAM_HEADER_LEN: u32 = 4;
-/// edge `link_seal.rs` `SEAL_OVERHEAD` = `SEAL_HEADER_LEN` 9 + `SEAL_TAG_LEN` 16 (E1 per-link seal).
-pub const SEAL_OVERHEAD: u32 = 25;
-/// edge `realtime_av.rs` `AV_CHUNK_WIRE_OVERHEAD` = header 48 + codec/layer 4 + two AEAD tags 32.
+/// edge `mesh/seal.rs` `SEAL_FRAME_OVERHEAD` = ciris-crypto `transit::SEAL_OVERHEAD` = `SEAL_HEADER_LEN`
+/// 10 (version 1, phase 1, counter 8) + `SEAL_TAG_LEN` 16 (E1 per-link seal; also
+/// `mesh/shape/mod.rs` `SEAL_OVERHEAD`). Was 25 (9 + 16) before the key-phase byte.
+pub const SEAL_OVERHEAD: u32 = 26;
+/// edge `call/wire.rs` `HEADER_LEN` 52 (stream 32, epoch 8, chunk_seq 8, codec/layer 4) + two
+/// AEAD tags 2 · `TAG_LEN` 16: `CHUNK_OVERHEAD` 156 less the trailer.
 pub const AV_CHUNK_WIRE_OVERHEAD: u32 = 84;
-/// edge `av_chunk_auth.rs` `CHUNK_TRAILER_LEN` = source timestamp 8 + Ed25519 signature 64.
+/// edge `call/wire.rs` `TRAILER_LEN` = source timestamp 8 + Ed25519 signature 64.
 pub const CHUNK_TRAILER_LEN: u32 = 72;
-/// edge `av_call/frame.rs` `FRAGMENT_MARKER_LEN`.
+/// edge `call/fragment.rs` `FRAGMENT_MARKER_LEN`.
 pub const FRAGMENT_MARKER_LEN: u32 = 8;
-/// edge `av_call/frame.rs` `MAX_FRAME_FRAGMENTS`.
+/// edge `call/fragment.rs` `MAX_FRAME_FRAGMENTS`.
 pub const MAX_FRAME_FRAGMENTS: u32 = 4_096;
-/// edge `av_call/frame.rs` `MAX_FRAME_BYTES`.
+/// edge `call/fragment.rs` `MAX_FRAME_BYTES`.
 pub const MAX_FRAME_BYTES: u32 = 1 << 20;
 /// edge `av_call.rs` `REORDER_WINDOW_MIN`.
 pub const REORDER_WINDOW_MIN_US: u64 = 40_000;
@@ -177,15 +185,18 @@ pub const fn link_mdu(mtu: u32) -> u32 {
     ((mtu - RNS_IFAC_MIN - RNS_HEADER_MINSIZE - RNS_TOKEN_OVERHEAD) / RNS_AES_BLOCK) * RNS_AES_BLOCK - 1
 }
 
-/// The most one media datagram carries (edge `reticulum.rs` `link_datagram_message_limit`:
-/// leviculum `link_datagram_mdu` = MDU − sequence number, less the E1 seal).
+/// The most one media datagram carries (edge `call/wire.rs` `BASE_CHUNK_PLAINTEXT` 401 and
+/// `mesh/media.rs` `BASE_PLAINTEXT` at the base MTU: leviculum `link_datagram_mdu` = MDU −
+/// sequence number, less the E1 seal).
 #[must_use]
 pub const fn media_limit(mtu: u32) -> u32 {
     link_mdu(mtu) - DATAGRAM_HEADER_LEN - SEAL_OVERHEAD
 }
 
-/// The largest frame plaintext one chunk carries (edge `av_call.rs` `LegInfo::frame_budget`:
-/// the media limit less the chunk's wire overhead and its trailer).
+/// The largest frame plaintext one chunk carries (edge `call/wire.rs` `BASE_FRAME_BUDGET` =
+/// `BASE_CHUNK_PLAINTEXT` − `CHUNK_OVERHEAD`: the media limit less the chunk's header, tags and
+/// trailer). Edge cuts every chunk at the base budget whatever the path (`mesh/media.rs` rule
+/// R4), so a value at an MTU above 500 is the twin's counterfactual, not what edge sends.
 #[must_use]
 pub const fn frame_budget(mtu: u32) -> u32 {
     media_limit(mtu) - AV_CHUNK_WIRE_OVERHEAD - CHUNK_TRAILER_LEN
@@ -243,9 +254,9 @@ pub const PHONE_CRASH_PPM: u32 = 200_000;
 pub const MEDIA_PARAM_SPECS: &[MParam] = &[
     MParam { name: "rns_mtu", value: RNS_BASE_MTU as i64, unit: "B", tag: MTag::Derived, source: "leviculum-core constants.rs MTU (base); a punched path may probe larger (leviculum#104)" },
     MParam { name: "link_mdu", value: link_mdu(RNS_BASE_MTU) as i64, unit: "B", tag: MTag::Derived, source: "leviculum-core link/mod.rs compute_link_mdu(500)" },
-    MParam { name: "media_limit", value: media_limit(RNS_BASE_MTU) as i64, unit: "B", tag: MTag::Derived, source: "edge reticulum.rs link_datagram_message_limit: MDU - DATAGRAM_HEADER_LEN 4 - SEAL_OVERHEAD 25" },
-    MParam { name: "frame_budget", value: frame_budget(RNS_BASE_MTU) as i64, unit: "B", tag: MTag::Derived, source: "edge av_call.rs LegInfo::frame_budget = media_limit - AV_CHUNK_WIRE_OVERHEAD 84 - CHUNK_TRAILER_LEN 72" },
-    MParam { name: "fragment_payload", value: (frame_budget(RNS_BASE_MTU) - FRAGMENT_MARKER_LEN) as i64, unit: "B", tag: MTag::Derived, source: "edge av_call/frame.rs split: budget - FRAGMENT_MARKER_LEN 8" },
+    MParam { name: "media_limit", value: media_limit(RNS_BASE_MTU) as i64, unit: "B", tag: MTag::Derived, source: "edge call/wire.rs BASE_CHUNK_PLAINTEXT 401 (mesh/media.rs BASE_PLAINTEXT): MDU 431 - DATAGRAM_HEADER_LEN 4 - SEAL_OVERHEAD 26 (mesh/seal.rs)" },
+    MParam { name: "frame_budget", value: frame_budget(RNS_BASE_MTU) as i64, unit: "B", tag: MTag::Derived, source: "edge call/wire.rs BASE_FRAME_BUDGET = BASE_CHUNK_PLAINTEXT 401 - CHUNK_OVERHEAD 156 (HEADER_LEN 52 + 2 x TAG_LEN 16 + TRAILER_LEN 72)" },
+    MParam { name: "fragment_payload", value: (frame_budget(RNS_BASE_MTU) - FRAGMENT_MARKER_LEN) as i64, unit: "B", tag: MTag::Derived, source: "edge call/fragment.rs split: budget - FRAGMENT_MARKER_LEN 8" },
     MParam { name: "full_chunk_wire", value: (chunk_rns_bytes(frame_budget(RNS_BASE_MTU)) + IP_UDP_HEADER) as i64, unit: "B", tag: MTag::Derived, source: "rns_packet_bytes(431) = 19 + 16 + 432 + 32, + IPv4/UDP 28" },
     MParam { name: "reorder_window_min", value: REORDER_WINDOW_MIN_US as i64, unit: "us", tag: MTag::Derived, source: "edge av_call.rs REORDER_WINDOW_MIN" },
     MParam { name: "reorder_window_max", value: REORDER_WINDOW_MAX_US as i64, unit: "us", tag: MTag::Derived, source: "edge av_call.rs REORDER_WINDOW_MAX" },
@@ -2626,22 +2637,24 @@ mod tests {
     }
 
     #[test]
-    fn the_wire_budget_is_what_edge_v45_computes() {
+    fn the_wire_budget_is_what_edge_v47_computes() {
         assert_eq!(link_mdu(500), 431);
-        assert_eq!(media_limit(500), 402);
-        assert_eq!(frame_budget(500), 246);
+        assert_eq!(media_limit(500), 401);
+        assert_eq!(frame_budget(500), 245);
         assert_eq!(media_limit(500) - frame_budget(500), 156);
         // A full chunk fills the link MDU exactly and its RNS packet fits the MTU.
         assert_eq!(frame_budget(500) + AV_CHUNK_WIRE_OVERHEAD + CHUNK_TRAILER_LEN + SEAL_OVERHEAD + DATAGRAM_HEADER_LEN, 431);
         assert_eq!(chunk_rns_bytes(frame_budget(500)), 499);
         assert!(chunk_rns_bytes(frame_budget(500)) <= RNS_BASE_MTU);
-        assert_eq!(fragments(238, 246), Some(1));
-        assert_eq!(fragments(239, 246), Some(2));
-        assert_eq!(fragments(0, 246), Some(1));
-        assert_eq!(fragments(MAX_FRAME_BYTES + 1, 246), None);
-        // 4096 fragments of 238 B is 974,848 B: a 1 MiB frame is refused at the base MTU.
-        assert_eq!(fragments(974_848, 246), Some(4_096));
-        assert_eq!(fragments(974_849, 246), None);
+        assert_eq!(fragments(237, 245), Some(1));
+        assert_eq!(fragments(238, 245), Some(2));
+        assert_eq!(fragments(0, 245), Some(1));
+        assert_eq!(fragments(MAX_FRAME_BYTES + 1, 245), None);
+        // 4096 fragments of 237 B is 970,752 B: a 1 MiB frame is refused at the base MTU.
+        assert_eq!(fragments(970_752, 245), Some(4_096));
+        assert_eq!(fragments(970_753, 245), None);
+        // A 60 B Opus frame (no marker) is a 323 B RNS packet, 351 B with IPv4/UDP.
+        assert_eq!(chunk_rns_bytes(60), 323);
         for p in MEDIA_PARAM_SPECS {
             assert!(!p.name.is_empty() && !p.source.is_empty());
         }

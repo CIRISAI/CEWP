@@ -293,7 +293,7 @@ mod tests {
                 h = (h ^ u64::from(x)).wrapping_mul(p);
             }
         }
-        assert_eq!(h, 0x7175_cd5d_d795_aa63);
+        assert_eq!(h, 0x8c7b_8231_2e09_69cb);
     }
 
     #[test]

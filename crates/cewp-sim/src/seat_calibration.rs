@@ -433,6 +433,80 @@ pub fn growth_table(p: &CostParams) -> String {
     s
 }
 
+/// The growth values the seats-needed view reads.
+pub const SEATS_NEEDED_GROWTH: [f64; 3] = [0.0, 0.25, 1.0];
+
+/// One row of [`seats_needed`]: at one growth value, devices per seat (the v45.0.0 knee
+/// interval) and the relayed-call media one seat of that many devices forwards at the busy
+/// hour, with the seat as last resort and, as the worst case, as the only forwarder.
+#[derive(Debug, Clone, Copy)]
+pub struct SeatsNeededRow {
+    /// `key_publish_set_growth`.
+    pub growth: f64,
+    /// Devices per seat (MODEL, interval).
+    pub devices: Interval,
+    /// Seats per million devices (MODEL, interval; from the knee's ends).
+    pub seats_per_million: Interval,
+    /// Relayed calls through the seat at the knee's ends, seat as last resort.
+    pub calls: Interval,
+    /// Seat media Mbit/s each way at the knee's ends, seat as last resort.
+    pub mbit: Interval,
+    /// Seat media Mbit/s each way at the knee's ends, the seat the only forwarder (field case).
+    pub mbit_seat_only: Interval,
+}
+
+/// Seats needed per device count: the v45.0.0 knee (devices per seat) at g = 0, 0.25 and 1,
+/// and the busy-hour relayed-call bandwidth one seat of that size forwards. The v45
+/// calibration: the v47.2.1 field numbers are not folded in.
+#[must_use]
+pub fn seats_needed(p: &CostParams) -> Vec<SeatsNeededRow> {
+    let only = with_value(p, C::CallSeatOnly, 1.0);
+    let mbit = |q: &CostParams, n: f64| capacity::relayed_calls_at_seat(q, n) * capacity::seat_media_bytes_per_relayed_call(q) * 8.0 / 1.0e6;
+    SEATS_NEEDED_GROWTH
+        .iter()
+        .map(|&g| {
+            let q = with_value(p, C::KeyPublishSetGrowth, g);
+            let d = knee_interval(&q, &Scenario::v45(1.0)).devices;
+            SeatsNeededRow {
+                growth: g,
+                devices: d,
+                seats_per_million: Interval::new(1.0e6 / d.hi.max(1.0), 1.0e6 / d.lo.max(1.0)),
+                calls: Interval::new(capacity::relayed_calls_at_seat(p, d.lo), capacity::relayed_calls_at_seat(p, d.hi)),
+                mbit: Interval::new(mbit(p, d.lo), mbit(p, d.hi)),
+                mbit_seat_only: Interval::new(mbit(&only, d.lo), mbit(&only, d.hi)),
+            }
+        })
+        .collect()
+}
+
+/// The seats-needed view, markdown.
+#[must_use]
+pub fn seats_needed_table(p: &CostParams) -> String {
+    let mut s = format!(
+        "**v45 calibration: the edge v47.2.1 field numbers are not folded in.** Devices per seat is the v45.0.0 knee (MODEL, interval, as in the growth table); seats per million devices is its inverse. Relayed calls and media are at the busy hour at each end of the knee: `call_active_device_share` {} (FRONTIER), `call_relay_share` {} (MODEL, nat.md section 4), video {} kbit/s each way at the MEASURED wire overhead {}. The seat is the relay of last resort and forwards {:.2} of relayed calls (`seat_forwarder_share`: long-lived peers offering relay by default take the rest, CC 5.4.6); the worst case is the field's 1 (every relayed call through the seat). Megabits per second are each way (in = out).\n\n",
+        sig(p.get(C::CallActiveDeviceShare)),
+        sig(p.get(C::CallRelayShare)),
+        sig(p.get(C::VideoCallBpsPerDirection) / 1.0e3),
+        sig(p.get(C::VideoWireOverhead)),
+        capacity::seat_forwarder_share(p),
+    );
+    s.push_str("| key_publish_set growth g (FRONTIER) | devices per seat (MODEL, interval) | seats per million devices | relayed calls at the seat | seat media, Mbit/s each way (seat last resort) | seat media, Mbit/s each way (seat only, field case) |\n|---|---|---|---|---|---|\n");
+    let r2 = |i: Interval| format!("{} to {}", sig(i.lo), sig(i.hi));
+    for r in seats_needed(p) {
+        s.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} |\n",
+            r.growth,
+            r.devices.devices(),
+            r2(r.seats_per_million),
+            r2(r.calls),
+            r2(r.mbit),
+            r2(r.mbit_seat_only),
+        ));
+    }
+    s.push_str("\nField anchors, noted and not fitted (canonical seat, edge v47.2.1, 2026-12-08): 11.7% of a core over the first hour (0.6.5 was 189%); 1.7% idle with dial=never; 24% while serving 4,606 rows. These are for the v47 refit, which this view awaits.\n");
+    s
+}
+
 /// The input-interval table, markdown.
 #[must_use]
 pub fn input_table(p: &CostParams) -> String {
@@ -881,6 +955,8 @@ pub fn report(p: &CostParams) -> String {
         edge_971::COMMIT
     ));
     s.push_str(&growth_table(p));
+    s.push_str("\n### Seats needed: devices per seat and relayed-call bandwidth per seat (v45 calibration)\n\n");
+    s.push_str(&seats_needed_table(p));
     s.push_str("\n### Input intervals\n\n");
     s.push_str(&input_table(p));
     s.push_str("\n### Measurements that would make it sound (aggregates only)\n\n");
@@ -1011,6 +1087,9 @@ mod tests {
                     spec.name,
                     // a kept-for-the-table ratio and exact counts read at the seat
                     "composer_per_refused_row" | "rev_plane_clears_per_hour" | "ior_plane_clears_per_hour" | "rev_non_empty_subjects" | "ior_non_empty_subjects"
+                    // seat bandwidth for relayed media: the CPU model never reads it; its
+                    // interval [2.38, 2.54] is in its source
+                    | "video_wire_overhead"
                 );
                 assert!(named || exempt, "{} is MEASURED and has no interval", spec.name);
             }
@@ -1083,5 +1162,22 @@ mod tests {
         for m in MEASUREMENT_REQUESTS {
             assert!(!m.contains("key_id") && !m.contains("IP"), "{m}");
         }
+    }
+
+    /// The seats-needed view: per-million is the knee's inverse, the seat-only column is the
+    /// last-resort column over the seat's share, and bandwidth grows with the knee.
+    #[test]
+    fn seats_needed_reads_off_the_knee() {
+        let p = CostParams::calibrated();
+        let rows = seats_needed(&p);
+        assert_eq!(rows.len(), 3);
+        let share = capacity::seat_forwarder_share(&p);
+        for r in &rows {
+            assert!(r.devices.lo > 0.0 && r.devices.lo <= r.devices.hi);
+            assert!((r.seats_per_million.hi * r.devices.lo - 1.0e6).abs() < 1e-3 * 1.0e6);
+            assert!((r.mbit.lo - share * r.mbit_seat_only.lo).abs() < 1e-9 * r.mbit_seat_only.lo.max(1.0));
+            assert!(r.mbit.lo <= r.mbit.hi);
+        }
+        assert!(seats_needed_table(&p).contains("v45 calibration"));
     }
 }

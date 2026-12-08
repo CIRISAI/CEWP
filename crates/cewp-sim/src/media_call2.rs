@@ -199,7 +199,7 @@ mod tests {
 
     #[test]
     fn two_people_direct_or_through_one_relay() {
-        assert_eq!(frame_budget(PROBED_MTU), 1_142);
+        assert_eq!(frame_budget(PROBED_MTU), 1_141);
         let d = Engine::new(wifi_direct(1, false, Discipline::TailDrop)).run();
         assert!(d.ledger.balanced() && d.links_conserve);
         assert_eq!(d.energy.len(), 2);

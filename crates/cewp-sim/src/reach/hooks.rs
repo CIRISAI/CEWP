@@ -3,7 +3,8 @@
 //!
 //! Both work on one REALISED world: [`super::direct_path`] gives each pair a mechanism and a
 //! probability; [`realise`] draws the outcome once per pair from a seeded stream, so a punch that
-//! the model gives 0.90 either comes up or fails, and the counts are integers.
+//! the model gives a rate below 1 (the birthday spray) either comes up or fails, and the counts
+//! are integers.
 //!
 //! Node classes follow the `micro.rs` host kinds: the household's fixed endpoint is
 //! `HostKind::HomeNode` (home node or laptop behind the router); every other device is a
@@ -109,8 +110,14 @@ pub fn realise(w: &World, pairs: &[(usize, usize, PairCtx)], m: &ReachModel, see
                 Mechanism::Relay if c.may_punch => Outcome::PunchFailed,
                 Mechanism::Relay => Outcome::Relayed,
                 Mechanism::Ipv6Punch if u < d.p => Outcome::DirectV6,
-                Mechanism::HolePunch | Mechanism::PeerReflexivePunch if u < d.p => Outcome::Punched,
-                Mechanism::Ipv6Punch | Mechanism::HolePunch | Mechanism::PeerReflexivePunch => Outcome::PunchFailed,
+                Mechanism::HolePunch | Mechanism::PeerReflexivePunch | Mechanism::PortPrediction | Mechanism::BirthdaySpray if u < d.p => {
+                    Outcome::Punched
+                }
+                Mechanism::Ipv6Punch
+                | Mechanism::HolePunch
+                | Mechanism::PeerReflexivePunch
+                | Mechanism::PortPrediction
+                | Mechanism::BirthdaySpray => Outcome::PunchFailed,
             }
         })
         .collect()

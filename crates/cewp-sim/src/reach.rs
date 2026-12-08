@@ -3,7 +3,8 @@
 //! The micro tier (`micro.rs`) draws reachability as four independent shares: a home router is
 //! public (`reach_home_share` × `public_listener_share` = 12 %), punchable (28 %) or hard (60 %);
 //! a phone on cellular is punchable with `cellular_punchable_share` (15 %); two punchable ends
-//! punch with `punch_success_share` (90 %). Every home and every carrier draws on its own.
+//! punch with `punch_success_eim_pair` (1.0, MEASURED). Every home and every carrier draws on
+//! its own.
 //!
 //! Here the same marginals come out of a structural model in which correlation is built in:
 //!
@@ -53,7 +54,16 @@
 //! [`Mechanism::PortMapped`] is a counterfactual behind [`R::PortMappingClient`] (default 0).
 //! Edge's word "one-sided punch" names a FAILURE (one side moved the link, leviculum#89, the
 //! 2026-10-31 incident); the two-sided commit now turns it into a failed attempt, which sits
-//! inside [`R::PunchSuccessShare`]. It is not a mechanism here.
+//! inside the per-pairing punch rates. It is not a mechanism here.
+//!
+//! **Per-pairing punch rates (2026-12-08).** There is no single punch success share. Each end
+//! is one of leviculum's nine classes (mapping EIM / EDM-sequential / EDM-random x filtering
+//! EIF / ADF / APDF), and the pair's technique comes from leviculum's own pair table
+//! ([`PAIR_TABLE`], `docs/direct_link/natcracker.md` on design/punch-strategy, rows R3b to R8 of
+//! `STRATEGY.md`). The rate is set by the cell: an EIM end on a traversing cell
+//! ([`R::PunchEimTraverse`], MEASURED 1.0), the birthday spray ([`R::PunchOneRandomEdm`], MODEL
+//! 0.999), a plain punch between two EDM ends ([`R::PunchPlainEdm`], the table's "high"), both
+//! ends sequential ([`R::PunchPredBothSeq`], the table's "low"), and no path (relayed).
 
 
 pub mod counterfactual;
@@ -124,7 +134,14 @@ reach_params! {
     ReachHomeShare = "reach_home_share", 0.40, Frontier, "micro P0 / FSD 4.4 Expected regime: home routers that are public or punchable over IPv4. Calibration target";
     PublicListenerShare = "public_listener_share", 0.30, Model, "micro P1: of reachable home routers, the share with an inbound IPv4 listener. Calibration target";
     CellularPunchableShare = "cellular_punchable_share", 0.15, Frontier, "micro P2: cellular attachments whose NAT maps endpoint-independently. Calibration target";
-    PunchSuccessShare = "punch_success_share", 0.90, Frontier, "micro P3: per-attempt success of a punch the NAT pair allows (loss, timing, the 10 s PUNCH_WINDOW, the two-sided commit of leviculum#89); no fleet number";
+    PunchEimTraverse = "punch_success_eim_traverse", 1.0, Measured, "a cell of leviculum's pair table with at least one EIM end that the table says traverses by reversal, plain punch or prediction (natcracker.md rows R3b, R4, R6): EIM runner draws, 18/18 EIM controls, 9/9 and 4/4 runs, 8/8 cross-NAT (edge v44), about 39 attempts, CI runners through a facilitator, 2026-11-06 and 2026-11-21/22. Every attempt had an EIM end; sequential EDM was never measured as a class";
+    PunchOneRandomEdm = "punch_success_one_random_edm", 0.999, Model, "the table's birthday-spray cells (natcracker.md: an EIM end with an APDF filter facing a random EDM end with ADF or APDF): the spray at the shipped caps, 256 sockets x 1,750 knocks over 64,512 ports (leviculum docs/direct_link/STRATEGY.md row R7 and decision D8; natcracker.md 99.9 % at 256). MEASURED 0.75 at 128 sockets (9/12, 2026-11-22). A live 256-socket run is pending: replace this value with it";
+    PunchPlainEdm = "punch_success_plain_edm", 0.82, Model, "a plain punch between two EDM ends the table lets through (an EIF filter on one side; natcracker.md 'high', STRATEGY.md R4: UDP punching 82 %, Ford 2005); not measured for these pairs";
+    PunchPredBothSeq = "punch_success_pred_both_seq", 0.15, Frontier, "both ends sequential EDM, ADF with ADF or APDF, two-sided prediction on an authenticated wire (natcracker.md 'low', STRATEGY.md R6b: NATCracker says success 'drops significantly', no number); 0.15 stands in, from Keller 2022's 14-17.5 % for random x progressing; no witness yet (STRATEGY.md asks for 30 attempts)";
+    Ipv6PunchSuccess = "ipv6_punch_success", 1.0, Model, "an IPv6 punch through stateful firewalls: no translation, so no random allocation, and the no-random-EDM rate applies; not measured over IPv6";
+    RouterRandomAllocShare = "router_random_alloc_share", 0.356, Model, "non-EIM home routers that allocate external ports at random (the rest sequential or port-preserving, which leviculum predicts): Richter et al. 2016, non-cellular port allocation random 35.6 % / sequential 22.2 % / preservation 41.2 % (via leviculum docs/direct_link/SURVEY.md), measured per AS on CGN-like translation and borrowed for home routers";
+    CgnRandomAllocShare = "cgn_random_alloc_share", 0.356, Model, "non-EIM fixed-line CGNs allocating at random: Richter et al. 2016 non-cellular, 35.6 %";
+    CellRandomAllocShare = "cell_random_alloc_share", 0.447, Model, "non-EIM carrier CGNs allocating at random: Richter et al. 2016 cellular, 44.7 % (sequential 26.0 %, preservation 27.9 %)";
     FixedCableShare = "fixed_cable_share", 0.30, Model, "home-weighted share of fixed access on cable; kind of source: national / OECD broadband subscription statistics by technology (varies widely by country)";
     FixedFibreShare = "fixed_fibre_share", 0.40, Model, "home-weighted share on fibre (DSL takes the rest); same kind of source";
     Cell5gShare = "cell_5g_share", 0.40, Model, "share of cellular attachments on 5G (rest 4G); kind of source: operator and industry subscription reports";
@@ -164,6 +181,7 @@ reach_params! {
     Ipv6Listener = "ipv6_listener", 0.0, Derived, "0: edge's documented listen_addr default is 0.0.0.0:4242 (src/ffi/pyo3.rs:7002), IPv4 only. 1 = counterfactual: a home with no IPv6 firewall is dialled over IPv6";
     PortMappingPunch = "port_mapping_punch", 0.0, Derived, "with port_mapping_client = 1 only: 1 = every device behind a mapping-capable router also maps the socket it punches from, so its punch socket is endpoint-independent (EIM, EIF); 0 = the client maps the listener only. Counterfactual, used to split the gain";
     PortMappingListener = "port_mapping_listener", 1.0, Derived, "with port_mapping_client = 1 only: 1 = a mapped home node is also dialled on its mapped listener port (counterfactual even on leviculum feat/101-port-mapping: edge publishes no live ip hint for a home, per levi-portmap); 0 = direct-link sockets only, as that branch builds";
+    PortPredictionOn = "port_prediction", 1.0, Derived, "1: leviculum's punch strategy (docs/direct_link/STRATEGY.md rows R4 to R7, caps D8): prediction, the birthday spray, and plain punches between two EDM ends where the table allows. 0 = the earlier rule: advertised and peer-reflexive addresses only, two non-EIM ends never punch";
     PortMappingPhones = "port_mapping_phones", 1.0, Derived, "with port_mapping_punch = 1 only: 1 = client-only devices on the home Wi-Fi map their punch sockets too; 0 = home nodes only (leviculum feat/101-port-mapping recommends phones OFF: Android 10+ routing table, iOS local-network permission, suspended apps stop renewing)";
 }
 
@@ -209,7 +227,8 @@ impl ReachParams {
     /// The parameters of one FSD §4.4 regime. Only `reach_home_share` is the FSD's; how the other
     /// shares follow it is this model's choice (MODEL): cellular punchability and IPv6 deployment
     /// scale with reach / 0.40, and the adversarial regime ("100 % hard CGNAT on homes/phones")
-    /// puts every home and phone behind a CGN with no IPv6.
+    /// puts every home and phone behind a CGN with no IPv6 and every non-EIM layer allocating at
+    /// random (a sequential allocator is predicted, so it would not be "hard").
     #[must_use]
     pub fn for_regime(regime: crate::workload::ParameterRegime) -> Self {
         use crate::workload::ParameterRegime as G;
@@ -226,6 +245,10 @@ impl ReachParams {
             p.set(R::FixedCgnatRich, 1.0);
             p.set(R::FixedCgnatScarce, 1.0);
             p.set(R::CellCgnatShare, 1.0);
+            // "hard" CGNAT now means a random allocator: a sequential one is predicted
+            p.set(R::RouterRandomAllocShare, 1.0);
+            p.set(R::CgnRandomAllocShare, 1.0);
+            p.set(R::CellRandomAllocShare, 1.0);
         }
         p
     }
@@ -338,6 +361,9 @@ pub struct NatBox {
     pub filtering: Filtering,
     /// Hairpins.
     pub hairpin: bool,
+    /// Allocates external ports at random (meaningful only with a non-EIM mapping; leviculum
+    /// predicts a sequential or port-preserving allocator, and sprays a random one).
+    pub random_alloc: bool,
 }
 
 /// What one access network does, drawn once from its id.
@@ -418,6 +444,11 @@ impl Endpoint {
     pub fn filtering(&self) -> Filtering {
         self.nat.map_or(Filtering::Eif, |n| n.filtering)
     }
+    /// The composed stack is an endpoint-dependent mapping with random port allocation.
+    #[must_use]
+    pub fn random_edm(&self) -> bool {
+        self.nat.is_some_and(|n| n.mapping != Mapping::Eim && n.random_alloc)
+    }
     /// The micro tier's class (IPv4 only).
     #[must_use]
     pub fn class(&self) -> ReachClass {
@@ -432,10 +463,19 @@ impl Endpoint {
 }
 
 /// Compose two NAT layers: the more restrictive mapping and filtering win (RFC 4787 behaviour of a
-/// NAT behind a NAT, as seen from outside); hairpinning is the outer layer's.
+/// NAT behind a NAT, as seen from outside); hairpinning is the outer layer's. The stack
+/// allocates at random when any non-EIM layer does (MODEL: a random layer's ports reach the
+/// outside unpredictably whatever the other layer does).
 #[must_use]
 pub fn compose(inner: NatBox, outer: NatBox) -> NatBox {
-    NatBox { mapping: inner.mapping.max(outer.mapping), filtering: inner.filtering.max(outer.filtering), hairpin: outer.hairpin }
+    let mapping = inner.mapping.max(outer.mapping);
+    let random = |b: NatBox| b.mapping != Mapping::Eim && b.random_alloc;
+    NatBox {
+        mapping,
+        filtering: inner.filtering.max(outer.filtering),
+        hairpin: outer.hairpin,
+        random_alloc: mapping != Mapping::Eim && (random(inner) || random(outer)),
+    }
 }
 
 // ---------------------------------------------------------------- pair rule
@@ -457,14 +497,28 @@ pub enum Mechanism {
     /// One end maps endpoint-independently and its filter admits the peer's new port, which it
     /// learns from the peer's punch (peer-reflexive candidate).
     PeerReflexivePunch = 5,
+    /// The sequential EDM end's next port is predicted (leviculum STRATEGY.md R6, R6b).
+    PortPrediction = 6,
+    /// A random-allocation EDM end facing an EIM end with a strict filter: the birthday spray
+    /// (leviculum STRATEGY.md R7).
+    BirthdaySpray = 7,
     /// No direct path: a forwarder carries the pair.
-    Relay = 6,
+    Relay = 8,
 }
 
 impl Mechanism {
     /// Every mechanism, in order.
-    pub const ALL: [Self; 7] =
-        [Self::Lan, Self::PublicListener, Self::PortMapped, Self::Ipv6Punch, Self::HolePunch, Self::PeerReflexivePunch, Self::Relay];
+    pub const ALL: [Self; MECHANISMS] = [
+        Self::Lan,
+        Self::PublicListener,
+        Self::PortMapped,
+        Self::Ipv6Punch,
+        Self::HolePunch,
+        Self::PeerReflexivePunch,
+        Self::PortPrediction,
+        Self::BirthdaySpray,
+        Self::Relay,
+    ];
     /// Short name.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -475,15 +529,20 @@ impl Mechanism {
             Self::Ipv6Punch => "ipv6 punch",
             Self::HolePunch => "hole punch",
             Self::PeerReflexivePunch => "peer-reflexive punch",
+            Self::PortPrediction => "port prediction",
+            Self::BirthdaySpray => "birthday spray",
             Self::Relay => "relay",
         }
     }
     /// Needs a facilitated punch (and so a facilitator and a room-peer accept).
     #[must_use]
     pub const fn is_punch(self) -> bool {
-        matches!(self, Self::Ipv6Punch | Self::HolePunch | Self::PeerReflexivePunch)
+        matches!(self, Self::Ipv6Punch | Self::HolePunch | Self::PeerReflexivePunch | Self::PortPrediction | Self::BirthdaySpray)
     }
 }
+
+/// Number of [`Mechanism`]s.
+pub const MECHANISMS: usize = 9;
 
 /// What the pair has besides its two endpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -515,20 +574,115 @@ fn same_cgn(a: &Endpoint, b: &Endpoint) -> bool {
     a.cgnat && b.cgnat && a.net.id == b.net.id
 }
 
-/// Whether an IPv4 punch works between the pair's NATs, and by which mechanism. Derivation
-/// (leviculum `direct_link::punch`, reflexive address from one facilitator over one socket):
-/// - an EIM end's packets to the peer leave from its advertised (reflexive) address; a non-EIM
-///   end's leave from a new mapping the peer was never told;
-/// - both EIM: each end sends to the other's advertised address, which opens its own filter for
-///   exactly that address, so repeated punch frames (every 100 ms for 10 s) pass any filtering;
-/// - one EIM end E, one non-EIM end S: S's frames reach E's advertised address from a new port.
-///   E admits them under EIF, and under ADF because E already sent to S's address (RFC 4787 IP
-///   pooling "paired"); under APDF they are dropped. Once admitted, E acks and punches the new
-///   port (peer-reflexive), which S's mapping toward E admits; both ends then hold an address
-///   acked and heard (the two-sided check), so the path forms;
-/// - neither EIM: neither end ever learns an address the other sends from. Never.
-///   (No port prediction: leviculum punches only advertised and peer-reflexive addresses.)
-fn v4_punch(a: &Endpoint, b: &Endpoint, p: &ReachParams) -> Option<Mechanism> {
+/// An end's class in leviculum's pair table: allocation (mapping) and filtering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Alloc {
+    /// Endpoint-independent mapping.
+    Eim,
+    /// Endpoint-dependent mapping, sequential or port-preserving allocation.
+    Seq,
+    /// Endpoint-dependent mapping, random allocation.
+    Rand,
+}
+
+/// A technique of leviculum's pair table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tech {
+    /// Reversal: one side reachable (EIM with EIF), STRATEGY.md R3b.
+    Rev,
+    /// Plain punch, R4.
+    Plain,
+    /// Single-side port prediction, R6.
+    Pred,
+    /// Two-sided prediction, R6b.
+    PredAB,
+    /// Birthday spray, R7.
+    Bday,
+    /// No direct path, R8.
+    None_,
+}
+
+/// Leviculum's pair table, unordered pairs of its nine classes (45 rows), verbatim from
+/// `docs/direct_link/natcracker.md` on design/punch-strategy (7588f161a): (class A, class B,
+/// technique). Generated from that file; `the_pair_table_is_complete_and_symmetric` checks it.
+pub const PAIR_TABLE: [(Alloc, Filtering, Alloc, Filtering, Tech); 45] = {
+    use Alloc as A;
+    use Filtering as F;
+    use Tech as T;
+    [
+    (A::Eim, F::Eif, A::Eim, F::Eif, T::Rev),
+    (A::Eim, F::Eif, A::Eim, F::Adf, T::Rev),
+    (A::Eim, F::Eif, A::Eim, F::Apdf, T::Rev),
+    (A::Eim, F::Eif, A::Seq, F::Eif, T::Rev),
+    (A::Eim, F::Eif, A::Seq, F::Adf, T::Rev),
+    (A::Eim, F::Eif, A::Seq, F::Apdf, T::Rev),
+    (A::Eim, F::Eif, A::Rand, F::Eif, T::Rev),
+    (A::Eim, F::Eif, A::Rand, F::Adf, T::Rev),
+    (A::Eim, F::Eif, A::Rand, F::Apdf, T::Rev),
+    (A::Eim, F::Adf, A::Eim, F::Adf, T::Plain),
+    (A::Eim, F::Adf, A::Eim, F::Apdf, T::Plain),
+    (A::Eim, F::Adf, A::Seq, F::Eif, T::Plain),
+    (A::Eim, F::Adf, A::Seq, F::Adf, T::Plain),
+    (A::Eim, F::Adf, A::Seq, F::Apdf, T::Plain),
+    (A::Eim, F::Adf, A::Rand, F::Eif, T::Plain),
+    (A::Eim, F::Adf, A::Rand, F::Adf, T::Plain),
+    (A::Eim, F::Adf, A::Rand, F::Apdf, T::Plain),
+    (A::Eim, F::Apdf, A::Eim, F::Apdf, T::Plain),
+    (A::Eim, F::Apdf, A::Seq, F::Eif, T::Plain),
+    (A::Eim, F::Apdf, A::Seq, F::Adf, T::Pred),
+    (A::Eim, F::Apdf, A::Seq, F::Apdf, T::Pred),
+    (A::Eim, F::Apdf, A::Rand, F::Eif, T::Plain),
+    (A::Eim, F::Apdf, A::Rand, F::Adf, T::Bday),
+    (A::Eim, F::Apdf, A::Rand, F::Apdf, T::Bday),
+    (A::Seq, F::Eif, A::Seq, F::Eif, T::Plain),
+    (A::Seq, F::Eif, A::Seq, F::Adf, T::Plain),
+    (A::Seq, F::Eif, A::Seq, F::Apdf, T::Plain),
+    (A::Seq, F::Eif, A::Rand, F::Eif, T::Plain),
+    (A::Seq, F::Eif, A::Rand, F::Adf, T::Plain),
+    (A::Seq, F::Eif, A::Rand, F::Apdf, T::Plain),
+    (A::Seq, F::Adf, A::Seq, F::Adf, T::PredAB),
+    (A::Seq, F::Adf, A::Seq, F::Apdf, T::PredAB),
+    (A::Seq, F::Adf, A::Rand, F::Eif, T::Plain),
+    (A::Seq, F::Adf, A::Rand, F::Adf, T::None_),
+    (A::Seq, F::Adf, A::Rand, F::Apdf, T::None_),
+    (A::Seq, F::Apdf, A::Seq, F::Apdf, T::None_),
+    (A::Seq, F::Apdf, A::Rand, F::Eif, T::Plain),
+    (A::Seq, F::Apdf, A::Rand, F::Adf, T::None_),
+    (A::Seq, F::Apdf, A::Rand, F::Apdf, T::None_),
+    (A::Rand, F::Eif, A::Rand, F::Eif, T::Plain),
+    (A::Rand, F::Eif, A::Rand, F::Adf, T::Plain),
+    (A::Rand, F::Eif, A::Rand, F::Apdf, T::Plain),
+    (A::Rand, F::Adf, A::Rand, F::Adf, T::None_),
+    (A::Rand, F::Adf, A::Rand, F::Apdf, T::None_),
+    (A::Rand, F::Apdf, A::Rand, F::Apdf, T::None_),
+    ]
+};
+
+/// The table's technique for two end classes (in either order).
+#[must_use]
+pub fn pair_tech(a: (Alloc, Filtering), b: (Alloc, Filtering)) -> Tech {
+    for &(ma, fa, mb, fb, t) in &PAIR_TABLE {
+        if ((ma, fa) == a && (mb, fb) == b) || ((ma, fa) == b && (mb, fb) == a) {
+            return t;
+        }
+    }
+    Tech::None_
+}
+
+/// Whether an IPv4 punch works between the pair's NATs, by which mechanism, and at what rate.
+/// Each end is classed as leviculum's planner classes it (composed mapping, its allocation, its
+/// filtering; a mapped punch socket counts as EIM with EIF), and [`pair_tech`] gives the
+/// technique. The rate is the cell's (2026-12-08 ruling):
+/// - reversal, plain or prediction with an EIM end: [`R::PunchEimTraverse`] (MEASURED 1.0);
+/// - birthday spray: [`R::PunchOneRandomEdm`];
+/// - plain between two EDM ends: [`R::PunchPlainEdm`] (the table's "high");
+/// - two-sided prediction: [`R::PunchPredBothSeq`] (the table's "low");
+/// - no path: `None` (relayed).
+///
+/// `peer_reflexive` = 0 drops the cells that need the EIM end to learn the peer's new port (a
+/// one-EIM reversal or plain cell); `port_prediction` = 0 drops every cell between two EDM ends
+/// and every prediction or spray cell (the earlier rule: advertised and peer-reflexive only).
+fn v4_punch(a: &Endpoint, b: &Endpoint, p: &ReachParams) -> Option<(Mechanism, f64)> {
     if same_cgn(a, b) && !(a.cgn_hairpin && b.cgn_hairpin) {
         return None;
     }
@@ -537,18 +691,43 @@ fn v4_punch(a: &Endpoint, b: &Endpoint, p: &ReachParams) -> Option<Mechanism> {
     let mapped = |e: &Endpoint| {
         p.on(R::PortMappingClient) && p.on(R::PortMappingPunch) && e.port_map_capable && (!e.client_only || p.on(R::PortMappingPhones))
     };
-    let (ea, eb) = (mapped(a) || a.mapping() == Mapping::Eim, mapped(b) || b.mapping() == Mapping::Eim);
-    if ea && eb {
-        return Some(Mechanism::HolePunch);
+    let class = |e: &Endpoint| {
+        if mapped(e) {
+            (Alloc::Eim, Filtering::Eif)
+        } else if e.mapping() == Mapping::Eim {
+            (Alloc::Eim, e.filtering())
+        } else if e.random_edm() {
+            (Alloc::Rand, e.filtering())
+        } else {
+            (Alloc::Seq, e.filtering())
+        }
+    };
+    let (ca, cb) = (class(a), class(b));
+    let eims = usize::from(ca.0 == Alloc::Eim) + usize::from(cb.0 == Alloc::Eim);
+    let strategy = p.on(R::PortPredictionOn);
+    let (mechanism, rate) = match pair_tech(ca, cb) {
+        Tech::None_ => return None,
+        Tech::Rev | Tech::Plain if eims == 2 => (Mechanism::HolePunch, p.share(R::PunchEimTraverse)),
+        Tech::Rev | Tech::Plain if eims == 1 => {
+            if !p.on(R::PeerReflexive) {
+                return None;
+            }
+            (Mechanism::PeerReflexivePunch, p.share(R::PunchEimTraverse))
+        }
+        Tech::Rev | Tech::Plain => (Mechanism::HolePunch, p.share(R::PunchPlainEdm)),
+        Tech::Pred => (Mechanism::PortPrediction, p.share(R::PunchEimTraverse)),
+        Tech::PredAB => (Mechanism::PortPrediction, p.share(R::PunchPredBothSeq)),
+        Tech::Bday => (Mechanism::BirthdaySpray, p.share(R::PunchOneRandomEdm)),
+    };
+    if !strategy {
+        // the earlier rule: two EIM ends, or one EIM end whose filter admits the new port
+        let admits = |c: (Alloc, Filtering)| c.0 == Alloc::Eim && c.1 != Filtering::Apdf;
+        let earlier = eims == 2 || (eims == 1 && (admits(ca) || admits(cb)));
+        if !earlier || matches!(mechanism, Mechanism::PortPrediction | Mechanism::BirthdaySpray) {
+            return None;
+        }
     }
-    if !p.on(R::PeerReflexive) {
-        return None;
-    }
-    let admits = |e: &Endpoint| mapped(e) || e.filtering() != Filtering::Apdf;
-    if (ea && admits(a)) || (eb && admits(b)) {
-        return Some(Mechanism::PeerReflexivePunch);
-    }
-    None
+    (rate > 0.0).then_some((mechanism, rate))
 }
 
 /// The pair rule: mechanism and probability of a direct path between `a` and `b`.
@@ -575,17 +754,16 @@ pub fn direct_path(a: &Endpoint, b: &Endpoint, ctx: PairCtx, p: &ReachParams) ->
     if !ctx.may_punch {
         return Direct { mechanism: Mechanism::Relay, p: 0.0 };
     }
-    let ok = p.share(R::PunchSuccessShare);
     // one session punches the IPv4 reflexive address and the IPv6 host candidate at once; the
     // first proven both ways is the path (leviculum `punch`)
     let v6 = p.on(R::Ipv6Candidates)
         && matches!(a.v6, Some(V6Fw::Open | V6Fw::Stateful))
         && matches!(b.v6, Some(V6Fw::Open | V6Fw::Stateful));
     if v6 {
-        return Direct { mechanism: Mechanism::Ipv6Punch, p: ok };
+        return Direct { mechanism: Mechanism::Ipv6Punch, p: p.share(R::Ipv6PunchSuccess) };
     }
     match v4_punch(a, b, p) {
-        Some(m) => Direct { mechanism: m, p: ok },
+        Some((mechanism, rate)) => Direct { mechanism, p: rate },
         None => Direct { mechanism: Mechanism::Relay, p: 0.0 },
     }
 }
@@ -785,19 +963,29 @@ impl ReachModel {
                 mapping: pick_mapping(&mut r, self.cal.cell_cgn_eim_share),
                 filtering: pick_filter(&mut r, p.share(R::CellFilterEif), p.share(R::CellFilterAdf)),
                 hairpin: r.chance(p.share(R::CellHairpinShare)),
+                random_alloc: false,
             }
         } else {
             NatBox {
                 mapping: pick_mapping(&mut r, p.share(R::CgnEimShare)),
                 filtering: pick_filter(&mut r, p.share(R::CgnFilterEif), p.share(R::CgnFilterAdf)),
                 hairpin: r.chance(p.share(R::CgnHairpinShare)),
+                random_alloc: false,
             }
         };
-        let cpe_box = NatBox {
+        let mut cpe_box = NatBox {
             mapping: pick_mapping(&mut r, self.cal.router_eim_share),
             filtering: pick_filter(&mut r, p.share(R::RouterFilterEif), p.share(R::RouterFilterAdf)),
             hairpin: r.chance(p.share(R::RouterHairpinShare)),
+            random_alloc: false,
         };
+        // allocation on its own stream, so adding it reshuffles no earlier draw
+        let mut ra = Rng::new(mix(seed, 0x414C_4C43 ^ u64::from(net.id), net.tech as u64));
+        let (u_cgn_alloc, u_cpe_alloc) = (ra.f(), ra.f());
+        let mut cgn_box = cgn_box;
+        cgn_box.random_alloc = cgn_box.mapping != Mapping::Eim
+            && u_cgn_alloc < p.share(if cell { R::CellRandomAllocShare } else { R::CgnRandomAllocShare });
+        cpe_box.random_alloc = cpe_box.mapping != Mapping::Eim && u_cpe_alloc < p.share(R::RouterRandomAllocShare);
         let v6 = u_v6 < Self::v6_share(p, net.tech);
         let v6_fw = if cell {
             if u_fw < p.share(R::CellV6FwBlocked) { V6Fw::Blocked } else { V6Fw::Stateful }
@@ -824,16 +1012,23 @@ impl ReachModel {
         let p = &self.params;
         let mut r = Rng::new(mix(seed, 0x484F_4D45 ^ home, u64::from(nb.net.id)));
         let (u_own, u_dbl, u_pf, u_v6, u_fw, u_upnp) = (r.f(), r.f(), r.f(), r.f(), r.f(), r.f());
-        let own = NatBox {
+        let mut own = NatBox {
             mapping: pick_mapping(&mut r, self.cal.router_eim_share),
             filtering: pick_filter(&mut r, p.share(R::RouterFilterEif), p.share(R::RouterFilterAdf)),
             hairpin: r.chance(p.share(R::RouterHairpinShare)),
+            random_alloc: false,
         };
-        let inner2 = NatBox {
+        let mut inner2 = NatBox {
             mapping: pick_mapping(&mut r, self.cal.router_eim_share),
             filtering: pick_filter(&mut r, p.share(R::RouterFilterEif), p.share(R::RouterFilterAdf)),
             hairpin: r.chance(p.share(R::RouterHairpinShare)),
+            random_alloc: false,
         };
+        // allocation on its own stream, so adding it reshuffles no earlier draw
+        let mut ra = Rng::new(mix(seed, 0x414C_4C48 ^ home, u64::from(nb.net.id)));
+        let alloc = p.share(R::RouterRandomAllocShare);
+        own.random_alloc = own.mapping != Mapping::Eim && ra.f() < alloc;
+        inner2.random_alloc = inner2.mapping != Mapping::Eim && ra.f() < alloc;
         let own_router = u_own < p.share(R::OwnRouterShare);
         let router = if own_router { own } else { nb.cpe.expect("a fixed network ships a router") };
         let upnp = if own_router { u_upnp < p.share(R::RouterUpnpShare) } else { nb.cpe_upnp };
@@ -875,7 +1070,7 @@ impl ReachModel {
     /// behind a stateful firewall: endpoint-independent, address-and-port-dependent filtering.
     #[must_use]
     pub fn phone_on_carrier(&self, nb: &NetBehaviour) -> Endpoint {
-        let nat = nb.cgn.unwrap_or(NatBox { mapping: Mapping::Eim, filtering: Filtering::Apdf, hairpin: false });
+        let nat = nb.cgn.unwrap_or(NatBox { mapping: Mapping::Eim, filtering: Filtering::Apdf, hairpin: false, random_alloc: false });
         Endpoint {
             net: nb.net,
             cgnat: nb.cgn.is_some(),
@@ -1237,7 +1432,7 @@ pub struct Cell {
     /// Mean direct-path probability.
     pub p_direct: f64,
     /// Share of pairs by mechanism, in [`Mechanism::ALL`] order.
-    pub by_mechanism: [f64; 7],
+    pub by_mechanism: [f64; MECHANISMS],
     /// Pairs sampled.
     pub n: usize,
 }
@@ -1255,7 +1450,7 @@ fn sample_endpoint(m: &ReachModel, seed: u64, r: &mut Rng, tech: AccessTech, id:
 /// technologies cannot share one, so those cells are empty).
 #[must_use]
 pub fn tech_matrix(m: &ReachModel, seed: u64, n: usize, same_network: bool) -> [[Cell; 5]; 5] {
-    let empty = Cell { p_direct: 0.0, by_mechanism: [0.0; 7], n: 0 };
+    let empty = Cell { p_direct: 0.0, by_mechanism: [0.0; MECHANISMS], n: 0 };
     let mut out = [[empty; 5]; 5];
     let mut r = Rng::new(mix(seed, 0x4D41_5452, u64::from(same_network)));
     let mut id = 1u32;
@@ -1321,12 +1516,13 @@ pub fn class_matrix(m: &ReachModel, seed: u64, n: usize) -> [[(f64, usize); 3]; 
 }
 
 /// The micro tier's own rule on the same endpoints' classes, for comparison: public end → direct;
-/// both punchable → `punch_success_share`; else relay. (Cellular has no public class.)
+/// both punchable (both EIM) → micro `punch_success_eim_pair`; else relay. (Cellular has no
+/// public class.)
 #[must_use]
 pub fn legacy_direct(a: ReachClass, b: ReachClass, p: &ReachParams) -> f64 {
     match (a, b) {
         (ReachClass::Public, _) | (_, ReachClass::Public) => 1.0,
-        (ReachClass::Punchable, ReachClass::Punchable) => p.share(R::PunchSuccessShare),
+        (ReachClass::Punchable, ReachClass::Punchable) => p.share(R::PunchEimTraverse),
         _ => 0.0,
     }
 }
@@ -1367,7 +1563,7 @@ pub fn report(seed: u64) -> String {
     }
     let _ = writeln!(s);
     let _ = writeln!(s, "  mechanism mix over all distinct-network cells:");
-    let mut mech = [0.0; 7];
+    let mut mech = [0.0; MECHANISMS];
     for row in &mx {
         for c in row {
             for (k, x) in c.by_mechanism.iter().enumerate() {
@@ -1409,11 +1605,17 @@ pub fn report(seed: u64) -> String {
     let (c4, _) = relay_distribution(&m4, seed, METROS, Correlation::Correlated);
     let (i4, _) = relay_distribution(&m4, seed, METROS, Correlation::Independent);
     let _ = writeln!(s, "  Expected, IPv6 candidates off: correlated {:.3} [{:.3},{:.3}]  independent {:.3} [{:.3},{:.3}]  delta {:+.3}", c4.mean, c4.p10, c4.p90, i4.mean, i4.p10, i4.p90, c4.mean - i4.mean);
+    let mut np = m.params.clone();
+    np.set(R::PortPredictionOn, 0.0);
+    let mn = ReachModel::new(np).expect("calibrates");
+    let (cn, _) = relay_distribution(&mn, seed, METROS, Correlation::Correlated);
+    let _ = writeln!(s, "  Expected, port prediction and spray off (the earlier rule, these rates): correlated {:.3} [{:.3},{:.3}]", cn.mean, cn.p10, cn.p90);
     let mut pr = v4.clone();
     pr.set(R::PeerReflexive, 0.0);
+    pr.set(R::PortPredictionOn, 0.0);
     let mp = ReachModel::new(pr).expect("calibrates");
     let (cp, _) = relay_distribution(&mp, seed, METROS, Correlation::Correlated);
-    let _ = writeln!(s, "  Expected, IPv6 and peer-reflexive off (closest to the micro rule): correlated {:.3}", cp.mean);
+    let _ = writeln!(s, "  Expected, IPv6, peer-reflexive and prediction off (closest to the micro rule): correlated {:.3}", cp.mean);
     let (_, cc) = relay_distribution(&m, seed, METROS, Correlation::Correlated);
     let (_, ci) = relay_distribution(&m, seed, METROS, Correlation::Independent);
     let _ = writeln!(s, "\nCommunity pairs only (Expected): correlated {:.3} ({:.3}) [{:.3},{:.3}]  independent {:.3} ({:.3}) [{:.3},{:.3}]", cc.mean, cc.se, cc.p10, cc.p90, ci.mean, ci.se, ci.p10, ci.p90);
@@ -1434,7 +1636,7 @@ pub fn report(seed: u64) -> String {
         let nodes = e.class.iter().filter(|&&x| x == k).count();
         let _ = writeln!(s, "  {:<15} nodes {nodes:>5}  pair-ends {:>6}  direct {:>6}  relayed {:>6}  punch attempts {:>6} (failed {:>5})  held mappings {:>6}", k.as_str(), c.pairs, c.direct, c.relayed, c.punch_attempts, c.punch_failures, c.held_mappings);
     }
-    let _ = writeln!(s, "\nEvery input is MODEL or FRONTIER except the DERIVED switches and calibration; no output is MEASURED.");
+    let _ = writeln!(s, "\nEvery input is MODEL or FRONTIER except the DERIVED switches and calibration and one MEASURED rate (punch_success_eim_traverse, CI runners with an EIM end, not the fleet); no output is MEASURED.");
     s
 }
 
@@ -1449,7 +1651,7 @@ mod tests {
             net: AccessNet { id: 0, tech: AccessTech::Cable, region: RegionClass::V4Rich },
             cgnat: false,
             double_nat: false,
-            nat: Some(NatBox { mapping, filtering, hairpin: false }),
+            nat: Some(NatBox { mapping, filtering, hairpin: false, random_alloc: false }),
             cgn_hairpin: false,
             port_forward: false,
             port_map_capable: false,
@@ -1469,7 +1671,10 @@ mod tests {
             assert!(!s.source.is_empty(), "{}", s.name);
         }
         assert_eq!(REACH_PARAM_SPECS[R::PortMappingClient as usize].class, Class::Derived);
-        assert_eq!(REACH_PARAM_SPECS[R::PunchSuccessShare as usize].class, Class::Frontier);
+        assert_eq!(REACH_PARAM_SPECS[R::PunchEimTraverse as usize].class, Class::Measured);
+        assert_eq!(REACH_PARAM_SPECS[R::PunchOneRandomEdm as usize].class, Class::Model);
+        // no blanket rate survives: the old single share is gone
+        assert!(REACH_PARAM_SPECS.iter().all(|s| s.name != "punch_success_share"));
     }
 
     #[test]
@@ -1484,7 +1689,7 @@ mod tests {
         assert_eq!(micro.get(crate::micro::P::ReachHomeShare), m.params.get(R::ReachHomeShare));
         assert_eq!(micro.get(crate::micro::P::PublicListenerShare), m.params.get(R::PublicListenerShare));
         assert_eq!(micro.get(crate::micro::P::CellularPunchableShare), m.params.get(R::CellularPunchableShare));
-        assert_eq!(micro.get(crate::micro::P::PunchSuccessShare), m.params.get(R::PunchSuccessShare));
+        assert_eq!(micro.get(crate::micro::P::PunchSuccessEimPair), m.params.get(R::PunchEimTraverse));
     }
 
     #[test]
@@ -1516,7 +1721,7 @@ mod tests {
     }
 
     #[test]
-    fn punchable_pairs_on_distinct_networks_punch_at_punch_success_share() {
+    fn punchable_pairs_on_distinct_networks_punch_at_the_eim_rate() {
         let mut p = ReachParams::default();
         p.set(R::Ipv6Candidates, 0.0);
         let m = ReachModel::new(p).unwrap();
@@ -1534,24 +1739,97 @@ mod tests {
             }
         }
         assert!(n > 100);
-        assert!((sum / n as f64 - 0.90).abs() < 1e-12);
+        assert!((sum / n as f64 - 1.0).abs() < 1e-12);
     }
 
+    fn rand(mut e: Endpoint) -> Endpoint {
+        e.nat = e.nat.map(|n| NatBox { random_alloc: true, ..n });
+        e
+    }
+
+    fn class_ep(c: Alloc, f: Filtering, net: u32) -> Endpoint {
+        let e = on_net(ep(if c == Alloc::Eim { Mapping::Eim } else { Mapping::Apdm }, f), net);
+        if c == Alloc::Rand { rand(e) } else { e }
+    }
+
+    /// The pair table holds every unordered pair of the nine classes once, and the pair rule
+    /// reads it in either order with the cell's rate.
     #[test]
-    fn symmetric_by_symmetric_never_punches() {
+    fn the_pair_table_is_complete_and_symmetric() {
+        let classes: Vec<(Alloc, Filtering)> = [Alloc::Eim, Alloc::Seq, Alloc::Rand]
+            .iter()
+            .flat_map(|&a| [Filtering::Eif, Filtering::Adf, Filtering::Apdf].map(|f| (a, f)))
+            .collect();
         let p = ReachParams::default();
-        for ma in [Mapping::Adm, Mapping::Apdm] {
-            for mb in [Mapping::Adm, Mapping::Apdm] {
-                for fa in [Filtering::Eif, Filtering::Adf, Filtering::Apdf] {
-                    for fb in [Filtering::Eif, Filtering::Adf, Filtering::Apdf] {
-                        let (a, b) = (on_net(ep(ma, fa), 1), on_net(ep(mb, fb), 2));
-                        let d = direct_path(&a, &b, PairCtx::ROOM_PEERS, &p);
-                        assert_eq!(d.mechanism, Mechanism::Relay, "{ma:?}/{fa:?} x {mb:?}/{fb:?}");
-                        assert_eq!(d.p, 0.0);
-                    }
-                }
+        for (i, &x) in classes.iter().enumerate() {
+            for &y in &classes[i..] {
+                let n = PAIR_TABLE.iter().filter(|r| ((r.0, r.1) == x && (r.2, r.3) == y) || ((r.0, r.1) == y && (r.2, r.3) == x)).count();
+                assert_eq!(n, 1, "{x:?} x {y:?}");
+                let (a, b) = (class_ep(x.0, x.1, 1), class_ep(y.0, y.1, 2));
+                let d = direct_path(&a, &b, PairCtx::ROOM_PEERS, &p);
+                assert_eq!(direct_path(&b, &a, PairCtx::ROOM_PEERS, &p), d, "symmetric in its arguments");
+                let want = match pair_tech(x, y) {
+                    Tech::None_ => 0.0,
+                    Tech::Bday => 0.999,
+                    Tech::PredAB => 0.15,
+                    Tech::Rev | Tech::Plain if x.0 != Alloc::Eim && y.0 != Alloc::Eim => 0.82,
+                    _ => 1.0,
+                };
+                assert_eq!(d.p, want, "{x:?} x {y:?}");
             }
         }
+    }
+
+    /// Cells the table rules out stay relayed; both random needs an EIF end; seq x seq is low.
+    #[test]
+    fn edm_pairs_follow_the_table() {
+        let p = ReachParams::default();
+        let d = |x: (Alloc, Filtering), y: (Alloc, Filtering)| direct_path(&class_ep(x.0, x.1, 1), &class_ep(y.0, y.1, 2), PairCtx::ROOM_PEERS, &p);
+        use Alloc::{Eim, Rand, Seq};
+        use Filtering::{Adf, Apdf, Eif};
+        assert_eq!(d((Seq, Apdf), (Seq, Apdf)).mechanism, Mechanism::Relay);
+        assert_eq!(d((Seq, Adf), (Rand, Adf)).mechanism, Mechanism::Relay);
+        assert_eq!(d((Rand, Adf), (Rand, Apdf)).mechanism, Mechanism::Relay);
+        assert_eq!((d((Rand, Eif), (Rand, Apdf)).mechanism, d((Rand, Eif), (Rand, Apdf)).p), (Mechanism::HolePunch, 0.82));
+        assert_eq!((d((Seq, Adf), (Seq, Adf)).mechanism, d((Seq, Adf), (Seq, Adf)).p), (Mechanism::PortPrediction, 0.15));
+        assert_eq!((d((Eim, Apdf), (Seq, Apdf)).mechanism, d((Eim, Apdf), (Seq, Apdf)).p), (Mechanism::PortPrediction, 1.0));
+        assert_eq!((d((Eim, Apdf), (Rand, Adf)).mechanism, d((Eim, Apdf), (Rand, Adf)).p), (Mechanism::BirthdaySpray, 0.999));
+        // with the strategy off, two non-EIM ends never punch (the earlier rule)
+        let mut off = p.clone();
+        off.set(R::PortPredictionOn, 0.0);
+        let (a, b) = (class_ep(Rand, Eif, 1), class_ep(Seq, Eif, 2));
+        assert_eq!(direct_path(&a, &b, PairCtx::ROOM_PEERS, &off).mechanism, Mechanism::Relay);
+        // the pending 256-socket run updates one parameter
+        let mut q = p.clone();
+        q.set(R::PunchOneRandomEdm, 0.75);
+        let (a, b) = (class_ep(Rand, Apdf, 1), class_ep(Eim, Apdf, 2));
+        assert_eq!(direct_path(&a, &b, PairCtx::ROOM_PEERS, &q).p, 0.75);
+    }
+
+    /// A random allocator only counts behind a non-EIM mapping, and a stack is random when any
+    /// of its non-EIM layers is.
+    #[test]
+    fn random_allocation_composes_through_non_eim_layers() {
+        let b = |mapping, random_alloc| NatBox { mapping, filtering: Filtering::Apdf, hairpin: false, random_alloc };
+        assert!(compose(b(Mapping::Apdm, true), b(Mapping::Eim, false)).random_alloc);
+        assert!(compose(b(Mapping::Eim, false), b(Mapping::Adm, true)).random_alloc);
+        assert!(!compose(b(Mapping::Apdm, false), b(Mapping::Adm, false)).random_alloc);
+        assert!(!compose(b(Mapping::Eim, true), b(Mapping::Eim, true)).random_alloc);
+        // drawn worlds: random only on non-EIM stacks, at about the Richter shares
+        let m = ReachModel::default_model();
+        let mut r = Rng::new(17);
+        let (mut edm, mut random) = (0usize, 0usize);
+        for i in 0..20_000u32 {
+            let t = m.draw_tech(r.chance(0.5), &mut r);
+            let (_, e) = sample_endpoint(&m, 3, &mut r, t, i + 1);
+            assert!(!e.random_edm() || e.mapping() != Mapping::Eim);
+            if e.mapping() != Mapping::Eim {
+                edm += 1;
+                random += usize::from(e.random_edm());
+            }
+        }
+        let share = random as f64 / edm as f64;
+        assert!((0.30..0.60).contains(&share), "{share}");
     }
 
     #[test]
@@ -1567,7 +1845,12 @@ mod tests {
         let mut off = p.clone();
         off.set(R::PeerReflexive, 0.0);
         let e = on_net(ep(Mapping::Eim, Filtering::Eif), 1);
+        // with no peer-reflexive candidate the one-EIM reversal / plain cell is relayed
         assert_eq!(direct_path(&e, &s, PairCtx::ROOM_PEERS, &off).mechanism, Mechanism::Relay);
+        // under APDF the EIM end does not admit: prediction (sequential) or the spray (random)
+        let e = on_net(ep(Mapping::Eim, Filtering::Apdf), 1);
+        assert_eq!(direct_path(&e, &s, PairCtx::ROOM_PEERS, &p).mechanism, Mechanism::PortPrediction);
+        assert_eq!(direct_path(&e, &rand(s), PairCtx::ROOM_PEERS, &p).mechanism, Mechanism::BirthdaySpray);
     }
 
     #[test]
@@ -1577,7 +1860,7 @@ mod tests {
             for fb in [Filtering::Eif, Filtering::Adf, Filtering::Apdf] {
                 let d = direct_path(&on_net(ep(Mapping::Eim, fa), 1), &on_net(ep(Mapping::Eim, fb), 2), PairCtx::ROOM_PEERS, &p);
                 assert_eq!(d.mechanism, Mechanism::HolePunch);
-                assert_eq!(d.p, p.get(R::PunchSuccessShare));
+                assert_eq!(d.p, p.get(R::PunchEimTraverse));
             }
         }
     }
@@ -1599,9 +1882,9 @@ mod tests {
             }
         }
         // a client-only phone never listens, whatever its address
-        let mut phone = listener;
+        let mut phone = rand(listener);
         phone.client_only = true;
-        let hard = on_net(ep(Mapping::Apdm, Filtering::Apdf), 3);
+        let hard = on_net(rand(ep(Mapping::Apdm, Filtering::Apdf)), 3);
         assert_eq!(direct_path(&phone, &hard, PairCtx::ROOM_PEERS, &p).mechanism, Mechanism::Relay);
     }
 
@@ -1635,7 +1918,7 @@ mod tests {
     #[test]
     fn ipv6_punches_past_two_symmetric_nats_unless_a_firewall_blocks() {
         let p = ReachParams::default();
-        let (mut a, mut b) = (on_net(ep(Mapping::Apdm, Filtering::Apdf), 1), on_net(ep(Mapping::Apdm, Filtering::Apdf), 2));
+        let (mut a, mut b) = (on_net(rand(ep(Mapping::Apdm, Filtering::Apdf)), 1), on_net(rand(ep(Mapping::Apdm, Filtering::Apdf)), 2));
         a.v6 = Some(V6Fw::Stateful);
         b.v6 = Some(V6Fw::Stateful);
         assert_eq!(direct_path(&a, &b, PairCtx::ROOM_PEERS, &p).mechanism, Mechanism::Ipv6Punch);
@@ -1648,9 +1931,9 @@ mod tests {
     #[test]
     fn port_mapping_is_a_counterfactual_edge_does_not_have() {
         let mut p = ReachParams::default();
-        let mut a = on_net(ep(Mapping::Apdm, Filtering::Apdf), 1);
+        let mut a = on_net(rand(ep(Mapping::Apdm, Filtering::Apdf)), 1);
         a.port_map_capable = true;
-        let b = on_net(ep(Mapping::Apdm, Filtering::Apdf), 2);
+        let b = on_net(rand(ep(Mapping::Apdm, Filtering::Apdf)), 2);
         assert_eq!(direct_path(&a, &b, PairCtx::ROOM_PEERS, &p).mechanism, Mechanism::Relay);
         p.set(R::PortMappingClient, 1.0);
         assert_eq!(direct_path(&a, &b, PairCtx::ROOM_PEERS, &p).mechanism, Mechanism::PortMapped);

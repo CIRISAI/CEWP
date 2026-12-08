@@ -390,7 +390,7 @@ R5 is no longer only a row in the table above. `cewp_sim::micro::MicroWorld` is 
 | **Seat mesh** | Between every pair of seats. |
 | **LAN** | Two family devices on the household network (AutoInterface, `lan_autointerface`). |
 | **Dialled** | One end has a public listener. A client-only end can only dial. |
-| **Punched** | A relayed room-peer pair proposes a direct path (v44+, `DirectAccept::RoomPeers`). The canonical facilitates the punch, which has a `DIRECT_PATH_BUDGET` of 20 s. A failure backs the pair off for 1 h. Whether two networks punch is drawn once per pair of network epochs, with `punch_success_share` (FRONTIER). |
+| **Punched** | A relayed room-peer pair proposes a direct path (v44+, `DirectAccept::RoomPeers`). The canonical facilitates the punch, which has a `DIRECT_PATH_BUDGET` of 20 s. A failure backs the pair off for 1 h. Whether two networks punch is drawn once per pair of network epochs, with `punch_success_eim_pair` (1.0, MEASURED on CI runners; micro punches only punchable x punchable; the joint model's per-pairing rates are in `FSD/twin/nat.md` §2.3). |
 
 **Who opens a link.** Every link has an initiator and a responder (`Link::initiator`), and it opens only when the initiator can reach the responder:
 - A client-only phone is always the initiator. A seat never dials a device: on a homing link the device opened it.
@@ -425,7 +425,7 @@ Constants copied from the stack are not parameters. They carry their citation in
 | 0 | `reach_home_share` | 0.40 | FRONTIER | FSD 4.4 Expected regime; real NAT mix awaits leviculum#100 |
 | 1 | `public_listener_share` | 0.30 | MODEL | of reachable home routers, the share with an inbound listener (IPv6 / forwarded port) rather than punch-only |
 | 2 | `cellular_punchable_share` | 0.15 | FRONTIER | direct_path.rs: failed punch = symmetric NAT, 'common on cellular'; no number exists |
-| 3 | `punch_success_share` | 0.90 | FRONTIER | two punchable ends still miss sometimes (one-sided punch, leviculum#89); no fleet number |
+| 3 | `punch_success_eim_pair` | 1.0 | SOURCED | MEASURED: two punchable (EIM) ends, 18/18 EIM controls, 9/9 and 4/4 prediction runs, 8/8 cross-NAT, about 39 attempts on CI runners (`FSD/twin/nat.md` §2.3); was `punch_success_share` 0.90 FRONTIER |
 | 4 | `server_tier_share` | 0.08 | MODEL | FSD 4.4 Expected regime (share of devices that are hosted servers) |
 | 5 | `relay_offering_share` | 0.90 | MODEL | FSD 4.4 Expected regime (owners who leave the relay default on) |
 | 6 | `mobile_offline_share` | 0.15 | MODEL | FSD 4.4 Expected regime p_offline (stationary share of time a phone is suspended) |

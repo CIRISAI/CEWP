@@ -404,7 +404,7 @@
       "reproduce": "",
       "correction": "",
       "interval": null,
-      "failure": ["Whether a punch succeeds is FRONTIER (punch_success_share, cellular_punchable_share)."]
+      "failure": ["Which ends can punch rests on FRONTIER shares (reach_home_share, cellular_punchable_share); a punch between two punchable ends succeeds at punch_success_eim_pair 1.0 (MEASURED, about 39 attempts on CI runners, not the fleet)."]
     },
     {
       "id": "key-plane-refill",
@@ -1226,13 +1226,13 @@
       "source": "crates/cewp-sim/src/micro.rs: MicroWorld step, exported through kernel-wasm micro_buf; docs/globe.js updateFocalChip, renderNodeCard",
       "commit": "f73b918",
       "window": "",
-      "param": "PARAM_SPECS (MODEL rows) plus three FRONTIER rows: reach_home_share, cellular_punchable_share, punch_success_share",
+      "param": "PARAM_SPECS (MODEL rows) plus two FRONTIER rows, reach_home_share and cellular_punchable_share, and one MEASURED row, punch_success_eim_pair",
       "dataset": "",
       "blocker": "",
       "reproduce": "cargo test -p cewp-sim micro",
       "correction": "",
       "interval": null,
-      "failure": ["Who can punch to whom rests on three FRONTIER shares (leviculum#100: no field NAT mix yet).", "Device rhythms (sleep, Wi-Fi dwell, charging) are MODEL means, not traces."]
+      "failure": ["Who can punch to whom rests on two FRONTIER shares (leviculum#100: no field NAT mix yet); the punch rate itself is measured on CI runners only.", "Device rhythms (sleep, Wi-Fi dwell, charging) are MODEL means, not traces."]
     },
     {
       "id": "seat-load-model",
